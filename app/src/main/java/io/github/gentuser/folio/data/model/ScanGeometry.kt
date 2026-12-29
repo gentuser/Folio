@@ -95,6 +95,34 @@ object ScanGeometry {
         )
     }
 
+    /**
+     * Rettangolo guida con proporzioni [aspect] (larghezza/altezza):
+     * il piu' grande possibile dentro il container, con margine di
+     * sicurezza (4% larghezza, 6% altezza) e centrato. [aspect] null =
+     * "Libero": margini fissi di [guideRect], senza vincolo di ratio.
+     */
+    fun guideRectForAspect(
+        containerWidth: Float,
+        containerHeight: Float,
+        aspect: Float?
+    ): ContentRect {
+        if (aspect == null || aspect <= 0f) return guideRect(containerWidth, containerHeight)
+        val maxWidth = containerWidth * 0.92f
+        val maxHeight = containerHeight * 0.88f
+        val (width, height) = if (maxWidth / aspect > maxHeight) {
+            maxHeight * aspect to maxHeight
+        } else {
+            maxWidth to maxWidth / aspect
+        }
+        return ContentRect(
+            left = (containerWidth - width) / 2f,
+            top = (containerHeight - height) / 2f,
+            width = width,
+            height = height,
+            scale = 1f
+        )
+    }
+
     /** Rettangolo della cornice di guida, in coordinate del container/preview. */
     fun guideRect(containerWidth: Float, containerHeight: Float): ContentRect =
         ContentRect(
@@ -223,14 +251,18 @@ object ScanGeometry {
         previewWidth: Float? = null,
         previewHeight: Float? = null,
         /** Cornice ID (fronte/retro) in coordinate preview: prevale sulla guida documento. */
-        guideRect: ContentRect? = null
+        guideRect: ContentRect? = null,
+        /** Ratio della cornice documento scelto in camera (A4/Lettera): null = margini fissi. */
+        guideAspect: Float? = null
     ): List<ScanCorner> {
         if (imageWidth <= 0 || imageHeight <= 0) return asymmetricInset(0.02f, 0.02f)
         if (previewWidth != null && previewHeight != null &&
             previewWidth > 0f && previewHeight > 0f
         ) {
             return cornersFromContainerRect(
-                containerRect = guideRect ?: guideRect(previewWidth, previewHeight),
+                containerRect = guideRect ?: guideRectForAspect(
+                    previewWidth, previewHeight, guideAspect
+                ),
                 imageRect = fitRect(
                     containerWidth = previewWidth,
                     containerHeight = previewHeight,

@@ -2,6 +2,10 @@
 
 package io.github.gentuser.folio.ui.screens
 
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,12 +21,14 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -65,9 +71,25 @@ fun SettingsScreen(
     viewModel: SettingsViewModel
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val importProgress by viewModel.importProgress.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val clipboardManager = LocalClipboardManager.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var showImportHint by remember { mutableStateOf(false) }
+    val importFolderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            viewModel.importFromTree(treeUri)
+        }
+    }
     var showCreateWorkspace by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<DocumentRepository.WorkspaceStat?>(null) }
     var deleteTarget by remember { mutableStateOf<DocumentRepository.WorkspaceStat?>(null) }
@@ -137,6 +159,36 @@ fun SettingsScreen(
                     Icon(Icons.Filled.Add, contentDescription = null)
                     Text("Nuova area di lavoro")
                 }
+                // Importazione in blocco (es. CamScanner): cartella SAF,
+                // nessun permesso MANAGE_EXTERNAL_STORAGE richiesto.
+                Card(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { showImportHint = true }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(12.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.DriveFileMove,
+                            contentDescription = null,
+                            modifier = Modifier.padding(end = 12.dp)
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Importa da CamScanner",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                "Importa in blocco PDF e immagini dalla cartella di esportazione",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
                 Spacer(Modifier.height(4.dp))
                 uiState.workspaces.forEach { stat ->
                     Card(Modifier.fillMaxWidth()) {
@@ -196,6 +248,54 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showImportHint) {
+        AlertDialog(
+            onDismissRequest = { showImportHint = false },
+            title = { Text("Importa da CamScanner") },
+            text = {
+                Text("Seleziona la cartella CamScanner (es. Documenti/CamScanner o Download). Verranno importati PDF e immagini, saltando i duplicati.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showImportHint = false
+                        importFolderLauncher.launch(null)
+                    }
+                ) { Text("Scegli cartella") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showImportHint = false }) { Text("Annulla") }
+            }
+        )
+    }
+
+    // Avanzamento importazione: non chiudibile finche' non finisce.
+    importProgress?.let { progress ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Importazione in corso") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    LinearProgressIndicator(
+                        progress = {
+                            if (progress.total > 0) progress.done.toFloat() / progress.total else 0f
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        if (progress.total > 0) {
+                            "Importazione ${progress.done} / ${progress.total}..."
+                        } else {
+                            "Scansione cartella..."
+                        }
+                    )
+                }
+            },
+            confirmButton = {},
+            dismissButton = {}
+        )
     }
 
     if (showCreateWorkspace) {

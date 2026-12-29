@@ -56,6 +56,7 @@ dependencies {
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
     implementation(libs.androidx.exifinterface)
+    implementation(libs.androidx.documentfile)
 
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)

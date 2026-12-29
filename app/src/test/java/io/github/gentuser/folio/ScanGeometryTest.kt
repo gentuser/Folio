@@ -3,6 +3,7 @@ package io.github.gentuser.folio
 import io.github.gentuser.folio.data.model.ScanCorner
 import io.github.gentuser.folio.data.model.ScanGeometry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ScanGeometryTest {
@@ -99,6 +100,50 @@ class ScanGeometryTest {
         assertEquals(0.215f, inset[0].y, 0.0001f)
         assertEquals(0.88f, inset[1].x, 0.0001f)
         assertEquals(0.785f, inset[3].y, 0.0001f)
+    }
+
+    @Test
+    fun `guideRectForAspect fits A4 portrait inside tall preview with margins`() {
+        val rect = ScanGeometry.guideRectForAspect(1080f, 2400f, 210f / 297f)
+        assertEquals(1080f * 0.92f, rect.width, 0.01f)
+        assertEquals(rect.width / (210f / 297f), rect.height, 0.01f)
+        assertEquals((1080f - rect.width) / 2f, rect.left, 0.01f)
+        assertTrue(rect.height <= 2400f * 0.88f)
+    }
+
+    @Test
+    fun `guideRectForAspect is width-limited for wide aspect in tall preview`() {
+        val rect = ScanGeometry.guideRectForAspect(1080f, 2400f, 297f / 210f)
+        assertEquals(1080f * 0.92f, rect.width, 0.01f)
+        assertEquals(rect.width / (297f / 210f), rect.height, 0.01f)
+        assertTrue(rect.height <= 2400f * 0.88f)
+    }
+
+    @Test
+    fun `guideRectForAspect caps height for wide aspect in short preview`() {
+        val rect = ScanGeometry.guideRectForAspect(2000f, 1000f, 297f / 210f)
+        assertEquals(1000f * 0.88f, rect.height, 0.01f)
+        assertEquals(rect.height * (297f / 210f), rect.width, 0.01f)
+    }
+
+    @Test
+    fun `guideRectForAspect with null aspect falls back to fixed insets`() {
+        val free = ScanGeometry.guideRectForAspect(1080f, 2400f, null)
+        val fixed = ScanGeometry.guideRect(1080f, 2400f)
+        assertEquals(fixed.left, free.left, 0.01f)
+        assertEquals(fixed.top, free.top, 0.01f)
+        assertEquals(fixed.width, free.width, 0.01f)
+        assertEquals(fixed.height, free.height, 0.01f)
+    }
+
+    @Test
+    fun `initialCropCorners projects A4 guide aspect through FIT_CENTER`() {
+        val corners = ScanGeometry.initialCropCorners(900, 2000, 1080f, 2400f, guideAspect = 210f / 297f)
+        val guide = ScanGeometry.guideRectForAspect(1080f, 2400f, 210f / 297f)
+        assertEquals(guide.left / 1080f, corners[0].x, 0.0001f)
+        assertEquals(guide.top / 2400f, corners[0].y, 0.0001f)
+        assertEquals(guide.right / 1080f, corners[1].x, 0.0001f)
+        assertEquals(guide.bottom / 2400f, corners[2].y, 0.0001f)
     }
 
     @Test

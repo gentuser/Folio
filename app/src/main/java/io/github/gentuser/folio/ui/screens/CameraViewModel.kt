@@ -16,9 +16,6 @@ class CameraViewModel : ViewModel() {
     private val _isFlashOn = MutableStateFlow(false)
     val isFlashOn: StateFlow<Boolean> = _isFlashOn.asStateFlow()
 
-    private val _autoCaptureEnabled = MutableStateFlow(false)
-    val autoCaptureEnabled: StateFlow<Boolean> = _autoCaptureEnabled.asStateFlow()
-
     fun addCapture(file: File) {
         _batchFiles.value = _batchFiles.value + file
     }
@@ -29,10 +26,6 @@ class CameraViewModel : ViewModel() {
 
     fun toggleFlash() {
         _isFlashOn.value = !_isFlashOn.value
-    }
-
-    fun setAutoCapture(enabled: Boolean) {
-        _autoCaptureEnabled.value = enabled
     }
 
     companion object {

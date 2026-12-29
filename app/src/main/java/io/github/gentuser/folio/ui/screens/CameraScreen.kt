@@ -5,14 +5,11 @@ package io.github.gentuser.folio.ui.screens
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Color
-import android.os.Handler
-import android.os.Looper
 import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
-import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
@@ -65,7 +62,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -84,12 +80,14 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import com.google.common.util.concurrent.ListenableFuture
+import io.github.gentuser.folio.R
 import io.github.gentuser.folio.data.model.IdDocumentType
 import io.github.gentuser.folio.data.model.PageFormat
 import io.github.gentuser.folio.data.model.ScanGeometry
@@ -107,12 +105,11 @@ import kotlin.math.abs
 import kotlin.math.min
 
 /**
- * Acquisizione CameraX: Preview + ImageCapture + ImageAnalysis.
+ * Acquisizione CameraX: Preview + ImageCapture sullo stesso ViewPort.
  *
- * L'overlay mostra il quad di guida del documento (inset 6%/12%): ImageAnalysis
- * misura la stabilita' della scena (luminanza media campionata) e, con
- * "Scatto automatico" attivo, scatta quando la scena resta stabile per
- * ~700 ms. Il ritaglio prospettico fine avviene nella schermata successiva.
+ * L'overlay mostra la cornice guida del documento con le proporzioni
+ * del formato scelto (A4 Vert. di default). Il ritaglio prospettico
+ * fine avviene nella schermata successiva.
  */
 @Composable
 fun CameraScreen(
@@ -224,7 +221,8 @@ private fun CameraScreenContent(
     val selectedIdType = idCardType ?: IdDocumentType.GENERALE
     val frontBackMode = selectedIdType != IdDocumentType.GENERALE
     val isFlashOn by viewModel.isFlashOn.collectAsState()
-    val autoCapture by viewModel.autoCaptureEnabled.collectAsState()
+    // Preset cornice guida in modalita' Documento: A4 Vert. di default.
+    var guideFormat by remember { mutableStateOf(io.github.gentuser.folio.data.model.PageFormat.A4_PORTRAIT) }
     var isBinding by remember { mutableStateOf(true) }
     var camera by remember { mutableStateOf<Camera?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -267,10 +265,8 @@ private fun CameraScreenContent(
         )
     }
 
-    // L'analyzer legge i toggle correnti senza ri-binding (rememberUpdatedState).
-    val autoCaptureState = androidx.compose.runtime.rememberUpdatedState(autoCapture)
+    // Il flash legge il toggle corrente senza ri-binding.
     val flashState = androidx.compose.runtime.rememberUpdatedState(isFlashOn)
-    val takePictureState = androidx.compose.runtime.rememberUpdatedState(takePicture)
     val boundOnce = remember { mutableStateOf(false) }
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
     var previewSize by remember { mutableStateOf(Pair(0, 0)) }
@@ -288,6 +284,14 @@ private fun CameraScreenContent(
         )
     }
 
+    // Registra il ratio della cornice documento scelto, perche' l'editor
+    // parta con i vertici esattamente sulla guida vista durante lo scatto.
+    LaunchedEffect(previewSize, guideFormat, frontBackMode) {
+        scanSessionViewModel.setLastGuideAspect(
+            if (!frontBackMode) guideFormat.aspectRatio else null
+        )
+    }
+
     // Bind una sola volta, solo quando la PreviewView ha dimensioni reali:
     // `previewView.viewPort` (usato dal UseCaseGroup) richiede larghezza/
     // altezza > 0, quindi non si puo' bindare a freddo dentro update().
@@ -296,34 +300,6 @@ private fun CameraScreenContent(
         providerFuture.addListener({
             try {
                 val provider = providerFuture.get()
-                val analyzer = ImageAnalysis.Builder()
-                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                    .build()
-                var lastLuminance = -1f
-                var stableSince = 0L
-                var lastAutoCapture = 0L
-                val mainHandler = Handler(Looper.getMainLooper())
-                analyzer.setAnalyzer(cameraExecutor) { proxy ->
-                    try {
-                        val luminance = averageLuminance(proxy)
-                        val now = System.currentTimeMillis()
-                        if (luminance >= 0f) {
-                            if (lastLuminance < 0f || abs(luminance - lastLuminance) > 6f) {
-                                stableSince = now
-                            }
-                            lastLuminance = luminance
-                            if (autoCaptureState.value &&
-                                now - stableSince >= 700 &&
-                                now - lastAutoCapture >= 3000
-                            ) {
-                                lastAutoCapture = now
-                                mainHandler.post { takePictureState.value() }
-                            }
-                        }
-                    } finally {
-                        proxy.close()
-                    }
-                }
                 provider.unbindAll()
                 val preview = Preview.Builder().build().also {
                     it.surfaceProvider = previewView.surfaceProvider
@@ -339,7 +315,6 @@ private fun CameraScreenContent(
                         .setViewPort(viewPort)
                         .addUseCase(preview)
                         .addUseCase(imageCapture)
-                        .addUseCase(analyzer)
                         .build()
                 )
                 camera?.let { if (flashState.value) it.cameraControl.enableTorch(true) }
@@ -492,7 +467,7 @@ private fun CameraScreenContent(
             if (frontBackMode && selectedIdType.aspectRatio != null) {
                 IdCardGuideOverlay(Modifier.fillMaxSize(), selectedIdType.aspectRatio)
             } else {
-                DocumentGuideOverlay(Modifier.fillMaxSize())
+                DocumentGuideOverlay(Modifier.fillMaxSize(), guideFormat.aspectRatio)
             }
 
             // Badge di istruzione del flusso guidato fronte -> retro.
@@ -564,6 +539,30 @@ private fun CameraScreenContent(
                         selected = frontBackMode,
                         modifier = Modifier.weight(1f)
                     ) { Text("Fronte / Retro") }
+                }
+                // Proporzioni della cornice guida (solo modalita' Documento):
+                // A4 Vert. di default, poi Orizz., Lettera e Libero.
+                if (!frontBackMode) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(bottom = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            PageFormat.A4_PORTRAIT to R.string.guide_format_a4_portrait,
+                            PageFormat.A4_LANDSCAPE to R.string.guide_format_a4_landscape,
+                            PageFormat.LETTER to R.string.guide_format_letter,
+                            PageFormat.FREE to R.string.guide_format_free
+                        ).forEach { (format, resId) ->
+                            FilterChip(
+                                selected = guideFormat == format,
+                                onClick = { guideFormat = format },
+                                label = { Text(stringResource(resId)) }
+                            )
+                        }
+                    }
                 }
                 // Formati fronte/retro con dimensioni reali e ratio esatto.
                 if (frontBackMode) {
@@ -695,20 +694,9 @@ private fun CameraScreenContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            "Auto",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = androidx.compose.ui.graphics.Color.White
-                        )
-                        Switch(
-                            checked = autoCapture,
-                            onCheckedChange = viewModel::setAutoCapture
-                        )
-                    }
+                    // Spacer simmetrico al pulsante a destra: il tasto
+                    // di scatto resta perfettamente centrato.
+                    Spacer(Modifier.weight(1f))
                     IconButton(
                         onClick = takePicture,
                         modifier = Modifier
@@ -804,9 +792,11 @@ private fun CaptureSlot(
  * del ritaglio, quindi i vertici coincidono con i lati del foglio inquadrato.
  */
 @Composable
-private fun DocumentGuideOverlay(modifier: Modifier = Modifier) {
+private fun DocumentGuideOverlay(modifier: Modifier = Modifier, aspect: Float? = null) {
     Canvas(modifier) {
-        val guide = io.github.gentuser.folio.data.model.ScanGeometry.guideRect(size.width, size.height)
+        val guide = io.github.gentuser.folio.data.model.ScanGeometry.guideRectForAspect(
+            size.width, size.height, aspect
+        )
         val left = guide.left
         val top = guide.top
         val right = guide.right
@@ -888,34 +878,4 @@ private fun IdCardGuideOverlay(modifier: Modifier = Modifier, aspect: Float) {
             style = Stroke(width = 4f)
         )
     }
-}
-
-/** Luminanza media campionata dal piano Y (subsampling per prestazioni). */
-private fun averageLuminance(proxy: androidx.camera.core.ImageProxy): Float {
-    // Piano Y diretto: evita ImageProxy.image (API ExperimentalGetImage).
-    val plane = proxy.planes.getOrNull(0) ?: return -1f
-    val buffer = plane.buffer
-    val rowStride = plane.rowStride
-    val pixelStride = plane.pixelStride
-    val height = proxy.height
-    val width = proxy.width
-    if (width <= 0 || height <= 0) return -1f
-    var sum = 0.0
-    var count = 0
-    val stepX = (width / 32).coerceAtLeast(1)
-    val stepY = (height / 32).coerceAtLeast(1)
-    var y = 0
-    while (y < height) {
-        var x = 0
-        while (x < width) {
-            val index = y * rowStride + x * pixelStride
-            if (index < buffer.remaining()) {
-                sum += (buffer.get(index).toInt() and 0xFF).toDouble()
-                count++
-            }
-            x += stepX
-        }
-        y += stepY
-    }
-    return if (count > 0) (sum / count).toFloat() else -1f
 }

@@ -1,10 +1,12 @@
 package io.github.gentuser.folio.ui.screens
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import io.github.gentuser.folio.data.repository.DocumentRepository
+import io.github.gentuser.folio.domain.ImportManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,19 +20,25 @@ data class SettingsUiState(
     val statusMessage: String? = null
 )
 
+/** Avanzamento importazione in corso: null quando non attiva. */
+data class ImportProgress(val done: Int, val total: Int)
+
 class SettingsViewModel(
     private val repository: DocumentRepository,
-    @Suppress("unused") private val application: Application
+    private val application: Application
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
 
+    private val _importProgress = MutableStateFlow<ImportProgress?>(null)
+    val importProgress: StateFlow<ImportProgress?> = _importProgress.asStateFlow()
+
     init {
         refresh()
     }
 
-    fun refresh() {
+    fun refresh(keepStatus: Boolean = false) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
             runCatching {
@@ -41,7 +49,7 @@ class SettingsViewModel(
                         isLoading = false,
                         basePath = repository.workspacesBasePath(),
                         workspaces = stats,
-                        statusMessage = null
+                        statusMessage = if (keepStatus) it.statusMessage else null
                     )
                 }
             }.onFailure {
@@ -74,6 +82,35 @@ class SettingsViewModel(
                 is DocumentRepository.WorkspaceResult.Error ->
                     _uiState.update { it.copy(statusMessage = result.message) }
                 null -> _uiState.update { it.copy(statusMessage = "Impossibile rinominare la cartella.") }
+            }
+        }
+    }
+
+    /** Importa in blocco PDF/immagini dalla cartella SAF scelta (es. CamScanner). */
+    fun importFromTree(treeUri: Uri) {
+        viewModelScope.launch {
+            _importProgress.value = ImportProgress(0, 0)
+            val result = runCatching {
+                ImportManager(application, repository).importFromTree(treeUri) { done, total ->
+                    _importProgress.value = ImportProgress(done, total)
+                }
+            }.getOrElse {
+                _importProgress.value = null
+                _uiState.update { it.copy(statusMessage = "Importazione non riuscita") }
+                return@launch
+            }
+            _importProgress.value = null
+            refresh(keepStatus = true)
+            _uiState.update {
+                it.copy(
+                    statusMessage = buildString {
+                        append("Importati ${result.imported} documenti")
+                        if (result.skipped > 0) {
+                            append(" (${result.skipped} saltati perché già presenti)")
+                        }
+                        if (result.failed > 0) append(", ${result.failed} non importati")
+                    }
+                )
             }
         }
     }

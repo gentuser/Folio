@@ -80,6 +80,19 @@ class ScanSessionViewModel : ViewModel() {
     }
 
     /**
+     * Ratio della cornice guida documento (A4 Vert./Orizz., Lettera)
+     * scelto in CameraScreen; null = Libero/margini fissi o modalita'
+     * fronte/retro (che usa [lastIdGuideRect]). L'editor riproietta la
+     * cornice con lo stesso ratio, cosi' i vertici iniziali coincidono.
+     */
+    private val _lastGuideAspect = MutableStateFlow<Float?>(null)
+    val lastGuideAspect: StateFlow<Float?> = _lastGuideAspect.asStateFlow()
+
+    fun setLastGuideAspect(aspect: Float?) {
+        _lastGuideAspect.value = aspect
+    }
+
+    /**
      * True quando la sorgente appena catturata e' il foglio A4 gia'
      * composto da [io.github.gentuser.folio.domain.DocumentComposer]:
      * l'editor deve aprire con formato A4 Vert. e ritaglio a tutto

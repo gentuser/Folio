@@ -56,6 +56,46 @@ class DocumentRepository(
 
     suspend fun getDocumentById(id: Long): DocumentEntity? = dao.getDocumentById(id)
 
+    suspend fun getAllDocuments(): List<DocumentEntity> = dao.getAllDocuments()
+
+    /** Crea un documento importato con le date del file sorgente (es. CamScanner). */
+    suspend fun insertImportedDocument(
+        title: String,
+        createdAt: Long,
+        updatedAt: Long,
+        workspace: String = "Generale"
+    ): Long {
+        val ws = WorkspaceUtils.normalizeWorkspace(workspace)
+        ensureWorkspaceEntity(ws)
+        return dao.insertDocument(
+            DocumentEntity(
+                title = title.trim().ifBlank { "Senza titolo" },
+                folder = ws,
+                workspace = ws,
+                createdAt = createdAt,
+                updatedAt = updatedAt
+            )
+        )
+    }
+
+    /** Imposta solo la miniatura (es. prima pagina 480px) senza toccare le statistiche. */
+    suspend fun setDocumentThumbnail(documentId: Long, thumbnailPath: String) {
+        val document = dao.getDocumentById(documentId) ?: return
+        dao.updateDocument(document.copy(thumbnailPath = thumbnailPath))
+    }
+
+    /** Ricalcola pageCount/dimensione/miniatura dopo l'esportazione del PDF. */
+    suspend fun refreshStatsAfterExport(documentId: Long) =
+        refreshDocumentStats(documentId, null)
+
+    /** File sorgente importato (es. `source.pdf`) nella cartella del documento. */
+    fun importSourceFile(documentId: Long, workspace: String?, fileName: String): File =
+        File(documentDir(documentId, workspace), fileName)
+
+    /** Miniatura leggera (480px) nella cartella del documento. */
+    fun thumbnailFile(documentId: Long, workspace: String?): File =
+        File(documentDir(documentId, workspace), "thumb.jpg")
+
     suspend fun getPages(documentId: Long): List<PageEntity> = dao.getPages(documentId)
 
     // --- Documenti -------------------------------------------------------

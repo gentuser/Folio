@@ -1,3 +1,7 @@
 <resources>
     <string name="app_name">Folio</string>
+    <string name="guide_format_a4_portrait">A4 Portrait</string>
+    <string name="guide_format_a4_landscape">A4 Landscape</string>
+    <string name="guide_format_letter">Letter</string>
+    <string name="guide_format_free">Free</string>
 </resources>

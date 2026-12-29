@@ -164,7 +164,8 @@ class CropEnhanceViewModel(
                         // dalla cornice tessera vista in fotocamera (auto-ritaglio).
                         corners = ScanGeometry.initialCropCorners(
                             bitmap.width, bitmap.height, previewW, previewH,
-                            guideRect = scanSession?.lastIdGuideRect?.value
+                            guideRect = scanSession?.lastIdGuideRect?.value,
+                        guideAspect = scanSession?.lastGuideAspect?.value
                         )
                     )
                 }
@@ -263,7 +264,8 @@ class CropEnhanceViewModel(
                 ?: (null to null)
             ScanGeometry.initialCropCorners(
                 src.width, src.height, previewW, previewH,
-                guideRect = scanSession?.lastIdGuideRect?.value
+                guideRect = scanSession?.lastIdGuideRect?.value,
+                        guideAspect = scanSession?.lastGuideAspect?.value
             )
         } else {
             ScanGeometry.initialCropCorners(1, 1)
