@@ -3,9 +3,11 @@
 package io.github.gentuser.folio.ui.screens
 
 import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +33,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -46,6 +49,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -69,8 +74,14 @@ fun DocumentViewerScreen(
     documentId: Long,
     onBack: () -> Unit,
     onEdit: (Long) -> Unit,
-    viewModel: DocumentDetailViewModel
+    viewModel: DocumentDetailViewModel,
+    // Torna alla Home ripulendo lo stack: usato dal pulsante "Finito"
+    // e dal tasto Indietro (esportazione/salvataggio inclusi).
+    onFinished: () -> Unit = {}
 ) {
+    // Indietro va sempre direttamente alla Home, senza ricadere in
+    // schermate di scatto/ritaglio gia' completate.
+    BackHandler { onFinished() }
     val uiState by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
@@ -121,6 +132,7 @@ fun DocumentViewerScreen(
                     IconButton(onClick = { onEdit(documentId) }) {
                         Icon(Icons.Outlined.Edit, contentDescription = "Modifica documento")
                     }
+                    TextButton(onClick = onFinished) { Text("Finito") }
                 }
             )
         }
@@ -221,19 +233,66 @@ private fun ZoomableImage(
             .fillMaxWidth()
             .aspectRatio(aspectRatio)
             .clip(RoundedCornerShape(12.dp))
+            // Gesture personalizzata (PRIMA del tap detector, cosi' i tap
+            // senza movimento restano non-consumati e il doppio tap sotto
+            // continua a funzionare anche a zoom attivo):
+            // - 1 dito a scale <= 1.01f: NON consuma nulla -> il
+            //   LazyColumn puo' scorrere tra le pagine liberamente.
+            // - 2+ dita: pinch-to-zoom (consuma), offset clamping.
+            // - 1 dito a scale > 1.01f: pan (consuma), offset clamping.
+            // - ritorno a 1x: offsetX/offsetY azzerati.
             .pointerInput(Unit) {
-                detectTransformGestures { _, pan, zoom, _ ->
-                    val newScale = (scale * zoom).coerceIn(1f, 5f)
-                    if (newScale != scale) {
-                        scale = newScale
-                        // Al rientro a 1x si torna alla vista intera.
-                        if (scale == 1f) {
-                            offsetX = 0f
-                            offsetY = 0f
+                fun clampOffset(x: Float, y: Float) {
+                    val maxX = (size.width * (scale - 1f) / 2f).coerceAtLeast(0f)
+                    val maxY = (size.height * (scale - 1f) / 2f).coerceAtLeast(0f)
+                    offsetX = x.coerceIn(-maxX, maxX)
+                    offsetY = y.coerceIn(-maxY, maxY)
+                }
+                awaitEachGesture {
+                    // requireUnconsumed = false: il tap detector interno
+                    // puo' aver consumato il down, la gesture va comunque vista.
+                    awaitFirstDown(requireUnconsumed = false)
+                    var previousCentroid: Offset? = null
+                    var previousDistance = 0f
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val pressed = event.changes.filter { it.pressed }
+                        if (pressed.isEmpty()) break
+                        if (pressed.size >= 2) {
+                            val centroid = Offset(
+                                pressed.fold(0f) { acc, c -> acc + c.position.x } / pressed.size,
+                                pressed.fold(0f) { acc, c -> acc + c.position.y } / pressed.size
+                            )
+                            val distance = (pressed[0].position - pressed[1].position).getDistance()
+                            val prevCentroid = previousCentroid
+                            if (prevCentroid != null && previousDistance > 0f) {
+                                val newScale = (scale * (distance / previousDistance))
+                                    .coerceIn(1f, 5f)
+                                scale = newScale
+                                if (scale <= 1.01f) {
+                                    scale = 1f
+                                    offsetX = 0f
+                                    offsetY = 0f
+                                } else {
+                                    clampOffset(
+                                        offsetX + (centroid.x - prevCentroid.x),
+                                        offsetY + (centroid.y - prevCentroid.y)
+                                    )
+                                }
+                            }
+                            previousCentroid = centroid
+                            previousDistance = distance
+                            event.changes.forEach { it.consume() }
+                        } else {
+                            val change: PointerInputChange = pressed.single()
+                            val dragDelta = change.position - change.previousPosition
+                            if (scale > 1.01f && dragDelta != Offset.Zero) {
+                                clampOffset(offsetX + dragDelta.x, offsetY + dragDelta.y)
+                                change.consume()
+                            }
+                            // A scale <= 1.01f niente consumo: lo scroll
+                            // verticale della LazyColumn prende il gesto.
                         }
-                    } else {
-                        offsetX += pan.x
-                        offsetY += pan.y
                     }
                 }
             }

@@ -17,14 +17,18 @@ enum class DocumentOrientation {
     }
 }
 
-/** Formato selezionato dall'utente (AUTO = dedotto dalle proporzioni). */
-enum class PageFormat(val label: String) {
-    AUTO("Auto"),
-    A4_PORTRAIT("A4 Vert."),
-    A4_LANDSCAPE("A4 Orizz."),
-    LETTER("Lettera"),
-    FREE("Libero"),
-    RECEIPT("Ricevuta")
+/**
+ * Formato selezionato dall'utente (AUTO = dedotto dalle proporzioni).
+ * [aspectRatio] (larghezza/altezza in mm) e' non-null solo per i fogli
+ * carta fissi: e' lui a guidare il riquadro centrato in editor.
+ */
+enum class PageFormat(val label: String, val aspectRatio: Float?) {
+    AUTO("Auto", null),
+    A4_PORTRAIT("A4 Vert.", 210f / 297f),
+    A4_LANDSCAPE("A4 Orizz.", 297f / 210f),
+    LETTER("Lettera", 216f / 279f),
+    FREE("Libero", null),
+    RECEIPT("Ricevuta", null)
 }
 
 /** Filtri della pipeline di enhancement, applicati in anteprima e in alta risoluzione. */
@@ -38,15 +42,48 @@ enum class PageFilter(val label: String) {
 
 /**
  * Livelli di compressione JPEG per l'export PDF: lato lungo massimo in
- * pixel e qualita' JPEG. Tenuti bassi di proposito: `PdfDocument` non
- * comprime in modo affidabile, quindi il peso finale dipende da queste
- * due sole scelte (Bassa ~150-250 KB/pagina, Media ~350-600 KB, Alta
- * ~1-1.5 MB a pagina).
+ * pixel e qualita' JPEG. Il PDF incorpora i byte JPEG gia' compressi
+ * (stream DCTDecode, vedi PdfExporter), quindi il peso finale e' pari
+ * al peso del JPEG: Bassa ~100-180 KB/pagina, Media ~220-400 KB,
+ * Alta ~600 KB-1 MB.
  */
 enum class PdfQuality(val label: String, val jpegQuality: Int, val maxDimension: Int) {
-    LIGHT("Bassa", 55, 1200),
-    MEDIUM("Media", 75, 1800),
-    ORIGINAL("Alta", 90, 2600)
+    LIGHT("Bassa", 60, 1280),
+    MEDIUM("Media", 78, 2000),
+    ORIGINAL("Alta", 90, 2800)
+}
+
+/**
+ * Tipo di documento per la modalita' "Fronte / Retro": [aspectRatio] e'
+ * larghezza/altezza reale del formato (cornice guida e composizione
+ * A4), [frontBack] indica due scatti (fronte/retro, esterno/interno),
+ * [firstLabel]/[secondLabel] sono le istruzioni del flusso guidato.
+ */
+enum class IdDocumentType(
+    val label: String,
+    val dimensionsLabel: String,
+    val aspectRatio: Float?,
+    val frontBack: Boolean,
+    val firstLabel: String,
+    val secondLabel: String?
+) {
+    CIE_PATENTE_TESSERA(
+        "CIE / Patente / Tessera", "85.6 × 53.98 mm (ID-1)", 85.6f / 53.98f, true,
+        "FRONTE", "RETRO"
+    ),
+    CI_CARTACEA(
+        "CI Cartacea", "148 × 105 mm (aperta)", 148f / 105f, true,
+        "ESTERNO", "INTERNO"
+    ),
+    PASSPORT(
+        "Passaporto", "176 × 125 mm (aperto)", 176f / 125f, false,
+        "pagina con foto", null
+    ),
+    LIBRETTO_GENERICO(
+        "Libretto / Generico", "ratio 1.414:1", 297f / 210f, true,
+        "FRONTE", "RETRO"
+    ),
+    GENERALE("Generale", "", null, false, "", null)
 }
 
 /**

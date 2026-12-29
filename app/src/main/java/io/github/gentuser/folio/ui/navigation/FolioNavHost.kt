@@ -68,6 +68,12 @@ fun FolioNavHost(
             )
             HomeScreen(
                 onNewScan = { navController.navigate(Routes.camera(null)) },
+                onIdCardScan = {
+                    scanSessionViewModel.setIdCardType(
+                        io.github.gentuser.folio.data.model.IdDocumentType.CIE_PATENTE_TESSERA
+                    )
+                    navController.navigate(Routes.camera(null))
+                },
                 onImport = { file ->
                     navController.navigate(Routes.crop(file, documentId = -1L))
                 },
@@ -161,11 +167,6 @@ fun FolioNavHost(
                 documentId = documentId,
                 pageId = pageId,
                 onBack = { navController.popBackStack() },
-                onSaved = { id ->
-                    navController.navigate(Routes.detail(id)) {
-                        popUpTo(Routes.HOME) { inclusive = false }
-                    }
-                },
                 onSaveAndAddAnother = { id ->
                     // documentId == -1 => scansione nuova: camera senza documento,
                     // le pagine in pendingPages sopravvivono grazie all'owner condiviso.
@@ -173,8 +174,12 @@ fun FolioNavHost(
                 },
                 viewModel = vm,
                 scanSessionViewModel = scanSessionViewModel,
-                onPdfSaved = {
-                    navController.popBackStack(Routes.HOME, inclusive = false)
+                // Solo "Finito" esplicito (o Indietro dopo il salvataggio):
+                // Salva/Esporta non navigano piu' in automatico.
+                onFinished = {
+                    navController.navigate(Routes.HOME) {
+                        popUpTo(Routes.HOME) { inclusive = false }
+                    }
                 }
             )
         }
@@ -193,7 +198,12 @@ fun FolioNavHost(
                 documentId = documentId,
                 onBack = { navController.popBackStack() },
                 onEdit = { id -> navController.navigate(Routes.detail(id)) },
-                viewModel = vm
+                viewModel = vm,
+                onFinished = {
+                    navController.navigate(Routes.HOME) {
+                        popUpTo(Routes.HOME) { inclusive = false }
+                    }
+                }
             )
         }
 

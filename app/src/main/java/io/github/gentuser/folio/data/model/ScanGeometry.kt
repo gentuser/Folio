@@ -72,6 +72,29 @@ object ScanGeometry {
         )
     }
 
+    /**
+     * Rettangolo guida per tessere fronte/retro: larghezza 88% del
+     * container, altezza da [aspect] (cap al 50% dell'altezza), centrato
+     * orizzontalmente e posizionato al 32% dall'alto. Stessa funzione
+     * usata dall'overlay in CameraScreen e per i vertici iniziali in
+     * editor, cosi' il ritaglio parte esattamente dalla cornice vista.
+     */
+    fun idGuideRect(containerWidth: Float, containerHeight: Float, aspect: Float): ContentRect {
+        var width = containerWidth * 0.88f
+        var height = width / aspect
+        if (height > containerHeight * 0.5f) {
+            height = containerHeight * 0.5f
+            width = height * aspect
+        }
+        return ContentRect(
+            left = (containerWidth - width) / 2f,
+            top = containerHeight * 0.32f,
+            width = width,
+            height = height,
+            scale = 1f
+        )
+    }
+
     /** Rettangolo della cornice di guida, in coordinate del container/preview. */
     fun guideRect(containerWidth: Float, containerHeight: Float): ContentRect =
         ContentRect(
@@ -103,7 +126,78 @@ object ScanGeometry {
         )
     }
 
+    /**
+     * Riquadro centrato con rapporto pixel [aspect] (larghezza/altezza),
+     * massimizzato dentro l'immagine con margine [margin] su ogni lato
+     * (coordinate normalizzate [0..1]). Usato quando l'utente sceglie un
+     * formato carta fisso: il quad visibile in editor e' esattamente
+     * l'area che verra' warpata e salvata nel PDF.
+     */
+    fun cornersForAspect(
+        imageWidth: Int,
+        imageHeight: Int,
+        aspect: Float,
+        margin: Float = 0.02f
+    ): List<ScanCorner> {
+        if (imageWidth <= 0 || imageHeight <= 0 || aspect <= 0f) return asymmetricInset(0.02f, 0.02f)
+        val avail = (1f - 2f * margin).coerceIn(0.1f, 1f)
+        val imageAspect = imageWidth.toFloat() / imageHeight.toFloat()
+        val (dx, dy) = if (aspect >= imageAspect) {
+            avail to (avail * imageAspect / aspect).coerceIn(0.1f, avail)
+        } else {
+            (avail * aspect / imageAspect).coerceIn(0.1f, avail) to avail
+        }
+        val left = (1f - dx) / 2f
+        val top = (1f - dy) / 2f
+        return listOf(
+            ScanCorner(left, top),
+            ScanCorner(left + dx, top),
+            ScanCorner(left + dx, top + dy),
+            ScanCorner(left, top + dy)
+        )
+    }
+
     /** Rettangolo asimmetrico con inset frazionali sull'immagine stessa. */
+    /**
+     * Rientra un quadrilatero di [fraction] lungo ciascun lato (es.
+     * 0.025 = 2,5% di margine di sicurezza): usato per le tessere
+     * fronte/retro cosi' il ritaglio sulla cornice guida non includa
+     * mai il tavolo. I vertici sono mosse lungo i vettori dei lati,
+     * quindi la forma del quad e' preservata.
+     */
+    fun insetCorners(corners: List<ScanCorner>, fraction: Float = 0.025f): List<ScanCorner> {
+        if (corners.size != 4) return corners
+        val f = fraction.coerceIn(0f, 0.2f)
+        // Spostamento combinato: f lungo ciascun lato adiacente,
+        // a partire dal vertice considerato.
+        return listOf(
+            ScanCorner(
+                corners[0].x + (corners[1].x - corners[0].x) * f +
+                    (corners[3].x - corners[0].x) * f,
+                corners[0].y + (corners[1].y - corners[0].y) * f +
+                    (corners[3].y - corners[0].y) * f
+            ),
+            ScanCorner(
+                corners[1].x + (corners[0].x - corners[1].x) * f +
+                    (corners[2].x - corners[1].x) * f,
+                corners[1].y + (corners[0].y - corners[1].y) * f +
+                    (corners[2].y - corners[1].y) * f
+            ),
+            ScanCorner(
+                corners[2].x + (corners[1].x - corners[2].x) * f +
+                    (corners[3].x - corners[2].x) * f,
+                corners[2].y + (corners[1].y - corners[2].y) * f +
+                    (corners[3].y - corners[2].y) * f
+            ),
+            ScanCorner(
+                corners[3].x + (corners[2].x - corners[3].x) * f +
+                    (corners[0].x - corners[3].x) * f,
+                corners[3].y + (corners[2].y - corners[3].y) * f +
+                    (corners[0].y - corners[3].y) * f
+            )
+        )
+    }
+
     fun asymmetricInset(insetX: Float, insetY: Float): List<ScanCorner> = listOf(
         ScanCorner(insetX, insetY),
         ScanCorner(1f - insetX, insetY),
@@ -127,14 +221,16 @@ object ScanGeometry {
         imageWidth: Int,
         imageHeight: Int,
         previewWidth: Float? = null,
-        previewHeight: Float? = null
+        previewHeight: Float? = null,
+        /** Cornice ID (fronte/retro) in coordinate preview: prevale sulla guida documento. */
+        guideRect: ContentRect? = null
     ): List<ScanCorner> {
         if (imageWidth <= 0 || imageHeight <= 0) return asymmetricInset(0.02f, 0.02f)
         if (previewWidth != null && previewHeight != null &&
             previewWidth > 0f && previewHeight > 0f
         ) {
             return cornersFromContainerRect(
-                containerRect = guideRect(previewWidth, previewHeight),
+                containerRect = guideRect ?: guideRect(previewWidth, previewHeight),
                 imageRect = fitRect(
                     containerWidth = previewWidth,
                     containerHeight = previewHeight,

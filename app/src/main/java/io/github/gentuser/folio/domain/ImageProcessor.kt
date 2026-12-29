@@ -20,6 +20,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.acos
 import kotlin.math.sqrt
 
 /**
@@ -34,7 +35,7 @@ import kotlin.math.sqrt
  */
 object ImageProcessor {
 
-    const val PREVIEW_MAX_DIMENSION = 1400
+    const val PREVIEW_MAX_DIMENSION = 1280
     const val FULL_RES_MAX_DIMENSION = 4000
     const val DETECTION_MAX_DIMENSION = 600
     private const val DPI = 200
@@ -152,13 +153,14 @@ object ImageProcessor {
     }
 
     /**
-     * Warp da vertici normalizzati, risolvendo formato + orientamento.
-     *
-     * L'orientamento (e, per AUTO/LIBERO/RICEVUTA, le proporzioni) deriva
-     * dal **quad di ritaglio**, non dalla foto intera: cosi' cambiare
-     * formato produce un effetto reale e coerente con il PDF. Solo
-     * A4 Vert./Orizz. impongono l'aspetto del foglio carta.
+     * Warp da vertici normalizzati, preservando SEMPRE le proporzioni
+     * del quad di ritaglio (orientamento derivato dal quad, non dal
+     * formato). Il formato non stira mai l'immagine: agisce solo in
+     * fase di esportazione PDF, dove la pagina viene centrata e
+     * adattata (`fit`) all'immagine ritagliata (vedi PdfExporter).
+     * Il parametro [format] e' mantenuto per compatibilita' di firma.
      */
+    @Suppress("UNUSED_PARAMETER")
     fun warpToFormat(
         bitmap: Bitmap,
         corners: List<ScanCorner>,
@@ -168,17 +170,8 @@ object ImageProcessor {
         val points = ordered.map { it.toPointF(bitmap.width, bitmap.height) }.toTypedArray()
         val quadWidthPx = (points.maxOf { it.x } - points.minOf { it.x }).coerceAtLeast(1f)
         val quadHeightPx = (points.maxOf { it.y } - points.minOf { it.y }).coerceAtLeast(1f)
-        val orientation = when (format) {
-            PageFormat.A4_PORTRAIT -> DocumentOrientation.PORTRAIT
-            PageFormat.A4_LANDSCAPE -> DocumentOrientation.LANDSCAPE
-            else -> detectDocumentOrientation(quadWidthPx.roundToInt(), quadHeightPx.roundToInt())
-        }
-        val (outW, outH) = when (format) {
-            PageFormat.AUTO, PageFormat.FREE -> autoPixelSize(quadWidthPx / quadHeightPx)
-            else -> targetPixelSize(
-                format, orientation, quadWidthPx.roundToInt(), quadHeightPx.roundToInt()
-            )
-        }
+        val orientation = detectDocumentOrientation(quadWidthPx.roundToInt(), quadHeightPx.roundToInt())
+        val (outW, outH) = autoPixelSize(quadWidthPx / quadHeightPx)
         return applyPerspectiveTransform(bitmap, points, outW, outH) to orientation
     }
 
@@ -275,22 +268,28 @@ object ImageProcessor {
     /**
      * Rilevamento automatico dei bordi su bitmap ridimensionata
      * (lato lungo <= [DETECTION_MAX_DIMENSION], ~600px):
-     * 1. mappa dei gradienti Sobel combinando luminanza e crominanza
-     *    (max-min dei canali): un foglio bianco su tavolo giallo/legno si
-     *    distingue anche dove la sola luminosita' e' simile;
+     * 1. sfocatura box (raggio 3) sui pixel, per fondere scritte e
+     *    riquadri interni, poi mappa dei gradienti Sobel combinando
+     *    luminanza e crominanza (max-min dei canali): un foglio bianco
+     *    su tavolo giallo/legno si distingue anche dove la sola
+     *    luminosita' e' simile;
      * 2. soglia di Otsu + chiusura morfologica e sfocatura 3x3 per unire
      *    interruzioni dei bordi da ombre o sovraesposizione;
      * 3. contorno (componente connessa di bordo) piu' grande, hull convesso
      *    e approssimazione a 4 vertici estremi;
-     * 4. validazione: area del quadrilatero tra 15% e 95% dell'immagine e
-     *    quadrilatero convesso con lati non degeneri. In caso di fallimento
-     *    si usa un rettangolo rientrato del 6% rispetto ai bordi.
+     * 4. validazione: area del quadrilatero tra 45% e 96% dell'immagine
+     *    (gli interni di testo vengono scartati) e quadrilatero convesso
+     *    con lati non degeneri. Fallback: maschera luminosita'/bassa
+     *    saturazione (foglio chiaro vs tavolo); vince il candidato di
+     *    area maggiore. In caso di fallimento `detectCornersOrNull`
+     *    ritorna `null` e `autoDetectCorners` usa un rettangolo rientrato
+     *    del 6% rispetto ai bordi.
      */
     /**
      * Rilevamento su richiesta dei 4 angoli inclinati del foglio
-     * (pulsante "Aggiusta proporzioni"). Ritorna `null` se non viene
-     * trovato un quadrilatero valido (convesso, area 15-95%, lati non
-     * degeneri): il chiamante deve mantenere i vertici correnti.
+     * (pulsante "Rileva foglio"). Ritorna `null` se non viene trovato un
+     * quadrilatero valido (convesso, area 45-96%, lati non degeneri):
+     * il chiamante deve mantenere i vertici correnti.
      */
     fun detectDocumentCorners(bitmap: Bitmap): List<ScanCorner>? = detectCornersOrNull(bitmap)
 
@@ -298,7 +297,25 @@ object ImageProcessor {
     fun autoDetectCorners(bitmap: Bitmap): List<ScanCorner> =
         detectCornersOrNull(bitmap) ?: defaultCorners()
 
-    private fun detectCornersOrNull(bitmap: Bitmap): List<ScanCorner>? {
+    /**
+     * Rilevamento stretto per tessere fronte/retro, da applicare sul
+     * SOLO ritaglio della cornice guida: il quadrilatero deve coprire
+     * oltre il 65% dell'area e avere angoli quasi retti (75°–105°).
+     * Ritorna `null` se non e' sicuro: il chiamante usa il ritaglio
+     * dritto con inset, mai un quad azzardato.
+     */
+    fun detectCardCorners(bitmap: Bitmap): List<ScanCorner>? = detectCornersOrNull(
+        bitmap, minAreaFraction = 0.65, maxAreaFraction = 0.96,
+        minAngleDegrees = 75.0, maxAngleDegrees = 105.0
+    )
+
+    private fun detectCornersOrNull(
+        bitmap: Bitmap,
+        minAreaFraction: Double = 0.40,
+        maxAreaFraction: Double = 0.96,
+        minAngleDegrees: Double = 65.0,
+        maxAngleDegrees: Double = 115.0
+    ): List<ScanCorner>? {
         val scale = min(1f, DETECTION_MAX_DIMENSION.toFloat() / max(bitmap.width, bitmap.height))
         val small = if (scale < 1f) {
             Bitmap.createScaledBitmap(
@@ -313,57 +330,103 @@ object ImageProcessor {
             val h = small.height
             val pixels = IntArray(w * h)
             small.getPixels(pixels, 0, w, 0, 0, w, h)
-            val gradient = gradientMagnitudes(pixels, w, h)
+            // Blur pesante PRIMA dei gradienti (due passate raggio 3):
+            // pieghe, ombre e scritte interne si dissolvono, resta solo
+            // il forte salto di contrasto al bordo del foglio sul tavolo.
+            // Anche la segmentazione per luminosita' usa i pixel sfumati.
+            val blurredPixels = boxBlurPixels(
+                boxBlurPixels(pixels, w, h, radius = 3), w, h, radius = 3
+            )
+            val gradient = gradientMagnitudes(blurredPixels, w, h)
             val threshold = otsuThreshold(gradient)
-            if (threshold <= 0f) return null
-            var mask = BooleanArray(w * h) { gradient[it] >= threshold }
-            mask = morphologicalClose(mask, w, h, iterations = 2)
-            val blurred = boxBlur3x3(mask, w, h)
-            mask = morphologicalClose(
-                BooleanArray(w * h) { blurred[it] >= 0.35f }, w, h, iterations = 1
-            )
-            val component = largestConnectedComponent(mask, w, h) ?: return null
-            val componentSize = component.count { it }
-            if (componentSize < 0.003f * w * h) return null
-
-            val boundary = ArrayList<DetectionPoint>()
-            for (y in 0 until h) {
-                for (x in 0 until w) {
-                    if (!component[y * w + x]) continue
-                    val onEdge = x == 0 || !component[y * w + x - 1] ||
-                        x == w - 1 || !component[y * w + x + 1] ||
-                        y == 0 || !component[(y - 1) * w + x] ||
-                        y == h - 1 || !component[(y + 1) * w + x]
-                    if (onEdge) boundary += DetectionPoint(x.toDouble(), y.toDouble())
-                }
-            }
-            if (boundary.size < 4) return null
-            val hull = convexHull(boundary)
-            if (hull.size < 4) return null
-            val quad = if (hull.size == 4) hull else approxQuadFromHull(hull) ?: return null
-            val areaFraction = polygonArea(quad) / (w.toDouble() * h.toDouble())
-            if (areaFraction < 0.15 || areaFraction > 0.95) return null
-            val orderedByAngle = quad.sortedBy { atan2(it.y - quadCentroidY(quad), it.x - quadCentroidX(quad)) }
-            if (!isConvex(orderedByAngle)) return null
-            val minEdge = minOf(
-                distance(orderedByAngle[0], orderedByAngle[1]),
-                distance(orderedByAngle[1], orderedByAngle[2]),
-                distance(orderedByAngle[2], orderedByAngle[3]),
-                distance(orderedByAngle[3], orderedByAngle[0])
-            )
-            if (minEdge < min(w, h) * 0.10) return null
-            ScanCorner.ordered(orderedByAngle.map {
-                ScanCorner(
-                    x = (it.x / w).toFloat().coerceIn(0f, 1f),
-                    y = (it.y / h).toFloat().coerceIn(0f, 1f)
+            val candidates = mutableListOf<List<ScanCorner>>()
+            if (threshold > 0f) {
+                var mask = BooleanArray(w * h) { gradient[it] >= threshold }
+                mask = morphologicalClose(mask, w, h, iterations = 2)
+                val blurred = boxBlur3x3(mask, w, h)
+                mask = morphologicalClose(
+                    BooleanArray(w * h) { blurred[it] >= 0.35f }, w, h, iterations = 1
                 )
-            })
+                quadFromMask(mask, w, h, minAreaFraction, maxAreaFraction, minAngleDegrees, maxAngleDegrees)
+                    ?.let { candidates += it }
+            }
+            // Fallback indipendente: il foglio e' chiaro e a bassa
+            // saturazione rispetto al tavolo. Chiusura morfologica sulla
+            // maschera per cancellare pieghe/ombre interne. Se entrambi
+            // i metodi danno un candidato valido vince quello con area
+            // maggiore (il bordo esterno, non un riquadro interno).
+            val sheet = morphologicalClose(
+                sheetMask(blurredPixels, w, h), w, h, iterations = 2
+            )
+            quadFromMask(sheet, w, h, minAreaFraction, maxAreaFraction, minAngleDegrees, maxAngleDegrees)
+                ?.let { candidates += it }
+            candidates.maxByOrNull { quadAreaFraction(it, w, h) }
         } catch (e: Exception) {
             null
         } finally {
             if (small !== bitmap) small.recycle()
         }
     }
+
+    /**
+     * Quadrilatero normalizzato dal bordo della componente connessa
+     * piu' grande di [mask], oppure `null` se non valida: area entro
+     * [minAreaFraction]–[maxAreaFraction] dell'immagine, convesso,
+     * angoli interni entro [minAngleDegrees]–[maxAngleDegrees], lati
+     * non degeneri. Il controllo geometrico scarta fogli "pieni"
+     * errati e quad auto-intersecanti quando il foglio riempie
+     * l'inquadratura.
+     */
+    private fun quadFromMask(
+        mask: BooleanArray,
+        width: Int,
+        height: Int,
+        minAreaFraction: Double = 0.40,
+        maxAreaFraction: Double = 0.96,
+        minAngleDegrees: Double = 65.0,
+        maxAngleDegrees: Double = 115.0
+    ): List<ScanCorner>? {
+        val component = largestConnectedComponent(mask, width, height) ?: return null
+        if (component.count { it } < 0.003f * width * height) return null
+        val boundary = ArrayList<DetectionPoint>()
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                if (!component[y * width + x]) continue
+                val onEdge = x == 0 || !component[y * width + x - 1] ||
+                    x == width - 1 || !component[y * width + x + 1] ||
+                    y == 0 || !component[(y - 1) * width + x] ||
+                    y == height - 1 || !component[(y + 1) * width + x]
+                if (onEdge) boundary += DetectionPoint(x.toDouble(), y.toDouble())
+            }
+        }
+        if (boundary.size < 4) return null
+        val hull = convexHull(boundary)
+        if (hull.size < 4) return null
+        val quad = if (hull.size == 4) hull else approxQuadFromHull(hull) ?: return null
+        val areaFraction = polygonArea(quad) / (width.toDouble() * height.toDouble())
+        if (areaFraction < minAreaFraction || areaFraction > maxAreaFraction) return null
+        val orderedByAngle =
+            quad.sortedBy { atan2(it.y - quadCentroidY(quad), it.x - quadCentroidX(quad)) }
+        if (!isConvex(orderedByAngle)) return null
+        if (!quadAnglesPlausible(orderedByAngle, minAngleDegrees, maxAngleDegrees)) return null
+        val minEdge = minOf(
+            distance(orderedByAngle[0], orderedByAngle[1]),
+            distance(orderedByAngle[1], orderedByAngle[2]),
+            distance(orderedByAngle[2], orderedByAngle[3]),
+            distance(orderedByAngle[3], orderedByAngle[0])
+        )
+        if (minEdge < min(width, height) * 0.10) return null
+        return ScanCorner.ordered(orderedByAngle.map {
+            ScanCorner(
+                x = (it.x / width).toFloat().coerceIn(0f, 1f),
+                y = (it.y / height).toFloat().coerceIn(0f, 1f)
+            )
+        })
+    }
+
+    private fun quadAreaFraction(corners: List<ScanCorner>, width: Int, height: Int): Double =
+        polygonArea(corners.map { DetectionPoint(it.x * width.toDouble(), it.y * height.toDouble()) }) /
+            (width.toDouble() * height.toDouble())
 
     private fun defaultCorners(): List<ScanCorner> = ScanCorner.defaultInset(0.06f)
 
@@ -513,6 +576,60 @@ object ImageProcessor {
         return out
     }
 
+    /**
+     * Sfocatura box separabile (passo orizzontale + verticale) per canale
+     * su pixel ARGB. Con raggio 3 le scritte interne si dissolvono prima
+     * dei gradienti, mentre il bordo del foglio resta un salto netto.
+     */
+    fun boxBlurPixels(pixels: IntArray, width: Int, height: Int, radius: Int = 3): IntArray {
+        require(width > 0 && height > 0 && pixels.size == width * height && radius > 0)
+        fun rOf(p: Int) = (p shr 16) and 0xFF
+        fun gOf(p: Int) = (p shr 8) and 0xFF
+        fun bOf(p: Int) = p and 0xFF
+        fun pack(r: Int, g: Int, b: Int) = -0x1000000 or (r shl 16) or (g shl 8) or b
+        val tmp = IntArray(pixels.size)
+        val out = IntArray(pixels.size)
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                var r = 0; var g = 0; var b = 0; var count = 0
+                for (dx in -radius..radius) {
+                    val nx = (x + dx).coerceIn(0, width - 1)
+                    val p = pixels[y * width + nx]
+                    r += rOf(p); g += gOf(p); b += bOf(p); count++
+                }
+                tmp[y * width + x] = pack(r / count, g / count, b / count)
+            }
+        }
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                var r = 0; var g = 0; var b = 0; var count = 0
+                for (dy in -radius..radius) {
+                    val ny = (y + dy).coerceIn(0, height - 1)
+                    val p = tmp[ny * width + x]
+                    r += rOf(p); g += gOf(p); b += bOf(p); count++
+                }
+                out[y * width + x] = pack(r / count, g / count, b / count)
+            }
+        }
+        return out
+    }
+
+    /**
+     * Maschera del foglio: pixel chiari e a bassa saturazione
+     * (crominanza max-min <= 45). Fallback di rilevamento quando i
+     * gradienti sono incerti: il tavolo (legno/giallo) e' piu' scuro
+     * e piu' saturo del foglio bianco.
+     */
+    fun sheetMask(pixels: IntArray, width: Int, height: Int): BooleanArray {
+        require(width > 0 && height > 0 && pixels.size == width * height)
+        return BooleanArray(pixels.size) { i ->
+            val p = pixels[i]
+            val r = (p shr 16) and 0xFF; val g = (p shr 8) and 0xFF; val b = p and 0xFF
+            val luminance = 0.299f * r + 0.587f * g + 0.114f * b
+            luminance >= 170f && (max(r, max(g, b)) - min(r, min(g, b))) <= 45
+        }
+    }
+
     /** Componente connessa (8-connettivita') piu' grande della maschera, o null. */
     fun largestConnectedComponent(mask: BooleanArray, width: Int, height: Int): BooleanArray? {
         require(width > 0 && height > 0 && mask.size == width * height)
@@ -635,6 +752,33 @@ object ImageProcessor {
             if (abs(cross) < 1e-9) return false
             val currentSign = if (cross > 0) 1 else -1
             if (sign == 0) sign = currentSign else if (sign != currentSign) return false
+        }
+        return true
+    }
+
+    /**
+     * Plausibilita' geometrica: tutti gli angoli interni del quadrilatero
+     * (punti ordinati) devono stare tra 65° e 115°. Scarta candidati
+     * degeneri (es. foglio che riempie quasi tutto il frame) e pieghe
+     * che deformano il contorno.
+     */
+    fun quadAnglesPlausible(
+        points: List<DetectionPoint>,
+        minDegrees: Double = 65.0,
+        maxDegrees: Double = 115.0
+    ): Boolean {
+        if (points.size != 4) return false
+        for (i in points.indices) {
+            val prev = points[(i + 3) % 4]
+            val cur = points[i]
+            val next = points[(i + 1) % 4]
+            val ax = prev.x - cur.x; val ay = prev.y - cur.y
+            val bx = next.x - cur.x; val by = next.y - cur.y
+            val dot = ax * bx + ay * by
+            val len = sqrt(ax * ax + ay * ay) * sqrt(bx * bx + by * by)
+            if (len <= 0.0) return false
+            val degrees = Math.toDegrees(acos((dot / len).coerceIn(-1.0, 1.0)))
+            if (degrees < minDegrees || degrees > maxDegrees) return false
         }
         return true
     }

@@ -4,9 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import androidx.core.content.FileProvider
 import io.github.gentuser.folio.data.local.DocumentEntity
@@ -24,17 +21,18 @@ import java.io.OutputStream
 import kotlin.math.min
 
 /**
- * Export PDF multipagina con PdfDocument nativo.
+ * Export PDF multipagina con writer raw minimo.
+ *
+ * `android.graphics.pdf.PdfDocument` non conserva la compressione JPEG
+ * di una Bitmap passata a `canvas.drawBitmap` (la converte e la
+ * ri-comprime internamente), quindi qui ogni pagina viene prima
+ * ridimensionata al lato lungo di [PdfQuality] e compressa JPEG, e i
+ * byte JPEG gia' compressi vengono incorporati direttamente nel PDF
+ * come XObject immagine con `/Filter /DCTDecode`: il peso del PDF e'
+ * pari al peso dei JPEG (+ pochi KB di struttura).
  *
  * Ogni pagina usa le proprie dimensioni in punti PostScript (A4 595x842,
- * Lettera 612x792, ecc.) e il proprio orientamento: un documento puo'
- * quindi contenere A4 verticale e A4 orizzontale mescolati.
- *
- * Ogni pagina viene ridimensionata al lato lungo massimo di
- * [PdfQuality] e ricompressa JPEG a [PdfQuality.jpegQuality] in memoria
- * (poi ri-decodificata) prima di `canvas.drawBitmap`: cosi' il peso del
- * PDF e' controllato dalla qualita' scelta, senza incorporare pixel
- * grezzi non compressi.
+ * Lettera 612x792, ecc.) e il proprio orientamento.
  */
 object PdfExporter {
 
@@ -48,11 +46,9 @@ object PdfExporter {
     ): PageSizePoints = when (format) {
         PageFormat.A4_PORTRAIT -> PageSizePoints(595f, 842f)
         PageFormat.A4_LANDSCAPE -> PageSizePoints(842f, 595f)
-        PageFormat.LETTER -> if (orientation == DocumentOrientation.PORTRAIT) {
-            PageSizePoints(612f, 792f)
-        } else {
-            PageSizePoints(792f, 612f)
-        }
+        // Lettera: pagina sempre 612x792 pt; l'immagine ritagliata
+        // viene centrata e adattata (fit) senza stirarla (vedi writeJpegPdf).
+        PageFormat.LETTER -> PageSizePoints(612f, 792f)
         // AUTO: proporzioni reali del ritaglio (immagine warpata), entro i
         // margini A4: la pagina PDF segue il quad, non un foglio A4 fisso.
         PageFormat.AUTO -> if (bitmapAspect >= 595f / 842f) {
@@ -76,6 +72,15 @@ object PdfExporter {
         }
     }
 
+    /** Pagina pronta per il PDF: byte JPEG gia' compressi e dimensioni. */
+    data class JpegPage(
+        val jpegBytes: ByteArray,
+        val widthPx: Int,
+        val heightPx: Int,
+        val pageWidthPt: Float,
+        val pageHeightPt: Float
+    )
+
     suspend fun export(
         context: Context,
         document: DocumentEntity,
@@ -84,50 +89,15 @@ object PdfExporter {
         outputFile: File = DocumentRepository(context).exportFile(document.title)
     ): File = withContext(Dispatchers.IO) {
         require(pages.isNotEmpty()) { "Nessuna pagina da esportare" }
-        val sorted = pages.sortedBy { it.pageIndex }
-        val pdf = PdfDocument()
-        try {
-            sorted.forEachIndexed { index, page ->
-                val bitmap = decodePageBitmap(context, page, quality) ?: error(
-                    "Impossibile leggere la pagina ${page.pageIndex + 1}"
-                )
-                try {
-                    val aspect = bitmap.width.toFloat() / bitmap.height.toFloat()
-                    val size = pageSizePoints(page.format, page.orientation, aspect)
-                    val info = PdfDocument.PageInfo.Builder(
-                        size.width.toInt(),
-                        size.height.toInt(),
-                        index + 1
-                    ).create()
-                    val pdfPage = pdf.startPage(info)
-                    val canvas = pdfPage.canvas
-                    // Sfondo bianco e immagine centrata, scalata per contenere.
-                    canvas.drawColor(android.graphics.Color.WHITE)
-                    val scale = min(
-                        size.width / bitmap.width.toFloat(),
-                        size.height / bitmap.height.toFloat()
-                    )
-                    val drawW = bitmap.width * scale
-                    val drawH = bitmap.height * scale
-                    val left = (size.width - drawW) / 2f
-                    val top = (size.height - drawH) / 2f
-                    canvas.drawBitmap(
-                        bitmap,
-                        null,
-                        android.graphics.RectF(left, top, left + drawW, top + drawH),
-                        Paint().apply { isFilterBitmap = true; isAntiAlias = true }
-                    )
-                    pdf.finishPage(pdfPage)
-                } finally {
-                    bitmap.recycle()
-                }
-            }
-            outputFile.parentFile?.mkdirs()
-            FileOutputStream(outputFile).use { pdf.writeTo(it) }
-            outputFile
-        } finally {
-            pdf.close()
+        val jpegPages = pages.sortedBy { it.pageIndex }.mapNotNull { page ->
+            val source = resolvePageSource(context, page)
+            if (source != null) encodeJpegPage(source, page.format, page.orientation, quality)
+            else null
         }
+        require(jpegPages.size == pages.size) { "Impossibile leggere una pagina del documento" }
+        outputFile.parentFile?.mkdirs()
+        FileOutputStream(outputFile).use { writeJpegPdf(it, jpegPages) }
+        outputFile
     }
 
     /** Pagina gia' processata (file su disco) pronta per l'export multipagina. */
@@ -158,99 +128,143 @@ object PdfExporter {
         require((outputFile == null) xor (outputUri == null)) {
             "Specificare esattamente una destinazione: file oppure Uri"
         }
-        val pdf = PdfDocument()
-        try {
-            pages.forEachIndexed { index, page ->
-                val bitmap = decodeExportBitmap(page.file, quality) ?: error(
-                    "Impossibile leggere la pagina ${index + 1}"
-                )
-                try {
-                    val aspect = bitmap.width.toFloat() / bitmap.height.toFloat()
-                    val size = pageSizePoints(page.format, page.orientation, aspect)
-                    val info = PdfDocument.PageInfo.Builder(
-                        size.width.toInt(),
-                        size.height.toInt(),
-                        index + 1
-                    ).create()
-                    val pdfPage = pdf.startPage(info)
-                    val canvas = pdfPage.canvas
-                    canvas.drawColor(android.graphics.Color.WHITE)
-                    val scale = min(
-                        size.width / bitmap.width.toFloat(),
-                        size.height / bitmap.height.toFloat()
-                    )
-                    val drawW = bitmap.width * scale
-                    val drawH = bitmap.height * scale
-                    val left = (size.width - drawW) / 2f
-                    val top = (size.height - drawH) / 2f
-                    canvas.drawBitmap(
-                        bitmap,
-                        null,
-                        android.graphics.RectF(left, top, left + drawW, top + drawH),
-                        Paint().apply { isFilterBitmap = true; isAntiAlias = true }
-                    )
-                    pdf.finishPage(pdfPage)
-                } finally {
-                    bitmap.recycle()
-                }
+        val jpegPages = pages.mapIndexed { index, page ->
+            encodeJpegPage(page.file, page.format, page.orientation, quality)
+                ?: error("Impossibile leggere la pagina ${index + 1}")
+        }
+        when {
+            outputFile != null -> {
+                outputFile.parentFile?.mkdirs()
+                FileOutputStream(outputFile).use { writeJpegPdf(it, jpegPages) }
+                outputFile
             }
-            when {
-                outputFile != null -> {
-                    outputFile.parentFile?.mkdirs()
-                    FileOutputStream(outputFile).use { pdf.writeTo(it) }
-                    outputFile
-                }
-                else -> {
-                    context.contentResolver.openOutputStream(outputUri!!)?.use { out ->
-                        pdf.writeTo(out)
-                    } ?: error("Impossibile aprire la destinazione selezionata")
-                    null
-                }
+            else -> {
+                context.contentResolver.openOutputStream(outputUri!!)?.use { out ->
+                    writeJpegPdf(out, jpegPages)
+                } ?: error("Impossibile aprire la destinazione selezionata")
+                null
             }
-        } finally {
-            pdf.close()
         }
     }
 
-    /** Decodifica un file processato campionata e ricompressa JPEG. */
-    private fun decodeExportBitmap(file: File, quality: PdfQuality): Bitmap? =
-        if (!file.exists()) null else decodeAndCompress(file, quality)
-
-    /**
-     * Legge la pagina processata (fallback: originale), la decodifica
-     * campionata entro [PdfQuality.maxDimension] e la ricomprime JPEG al
-     * livello di qualita' richiesto, ricaricandola come Bitmap.
-     */
-    private fun decodePageBitmap(context: Context, page: PageEntity, quality: PdfQuality): Bitmap? {
-        // I percorsi persistiti possono essere relativi a filesDir.
+    /** File sorgente di una pagina: processata, con fallback all'originale. */
+    private fun resolvePageSource(context: Context, page: PageEntity): File? {
         val resolve: (String) -> File = { path ->
             if (File(path).isAbsolute) File(path) else File(context.filesDir, path)
         }
-        val source = listOf(page.processedPath, page.originalPath)
-            .map(resolve).firstOrNull { it.exists() } ?: return null
-        return decodeAndCompress(source, quality)
+        return listOf(page.processedPath, page.originalPath)
+            .map(resolve).firstOrNull { it.exists() }
     }
 
     /**
-     * Decodifica entro [PdfQuality.maxDimension], garantisce il lato lungo
-     * massimo anche dopo la rotazione EXIF, ricomprime in JPEG e ri-decodifica
-     * i byte: la bitmap passata a `canvas.drawBitmap` e' gia' JPEG-compressa.
+     * Decodifica entro [PdfQuality.maxDimension] (garantito anche dopo la
+     * rotazione EXIF), comprime JPEG a [PdfQuality.jpegQuality] e ritorna
+     * i byte con le dimensioni della bitmap compressa: e' questo JPEG,
+     * non una Bitmap, a finire nel PDF.
      */
-    private fun decodeAndCompress(file: File, quality: PdfQuality): Bitmap? {
+    private fun encodeJpegPage(
+        file: File,
+        format: PageFormat,
+        orientation: DocumentOrientation,
+        quality: PdfQuality
+    ): JpegPage? {
+        if (!file.exists()) return null
         val decoded = ImageProcessor.decodeSampledBitmapFromFile(file, quality.maxDimension)
             ?: return null
         val capped = ImageProcessor.downscaleBitmap(decoded, quality.maxDimension)
-        return try {
-            val bytes = ByteArrayOutputStream().use { out ->
+        val jpegBytes = try {
+            ByteArrayOutputStream().use { out ->
                 check(capped.compress(Bitmap.CompressFormat.JPEG, quality.jpegQuality, out))
                 out.toByteArray()
             }
-            val recompressed = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            if (recompressed != null && recompressed !== capped) capped.recycle()
-            recompressed ?: capped
         } catch (e: Exception) {
-            capped
+            if (capped !== decoded) capped.recycle()
+            return null
         }
+        val width = capped.width
+        val height = capped.height
+        capped.recycle() // downscaleBitmap ha gia' riciclato decoded se diverso
+        val size = pageSizePoints(format, orientation, width.toFloat() / height.toFloat())
+        return JpegPage(jpegBytes, width, height, size.width, size.height)
+    }
+
+    /**
+     * Writer PDF raw: catalogo, albero pagine, per pagina un oggetto
+     * Page, uno stream di contenuto (sfondo bianco + `cm`/`Do` centrato)
+     * e un XObject immagine `/Filter /DCTDecode` con i byte JPEG.
+     * Funzione pura (solo [java.io]): testabile su JVM.
+     */
+    fun writeJpegPdf(out: OutputStream, pages: List<JpegPage>) {
+        require(pages.isNotEmpty()) { "Nessuna pagina da scrivere" }
+        val buf = ByteArrayOutputStream()
+        val offsets = mutableListOf<Int>()
+        fun writeString(s: String) = buf.write(s.toByteArray(Charsets.ISO_8859_1))
+        fun writeObject(number: Int, body: () -> Unit) {
+            offsets += buf.size()
+            writeString("$number 0 obj\n")
+            body()
+            writeString("\nendobj\n")
+        }
+        writeString("%PDF-1.4\n%\u00e2\u00e3\u00cf\u00d3\n")
+
+        // 1 = Catalogo, 2 = albero pagine; poi per pagina i, a partire da 3:
+        // Page = 3 + i*3, Contents = 4 + i*3, Image = 5 + i*3.
+        writeObject(1) {
+            writeString("<< /Type /Catalog /Pages 2 0 R >>")
+        }
+        val kids = pages.indices.joinToString(" ") { "${3 + it * 3} 0 R" }
+        writeObject(2) {
+            writeString("<< /Type /Pages /Kids [$kids] /Count ${pages.size} >>")
+        }
+        pages.forEachIndexed { index, page ->
+            val pageNum = 3 + index * 3
+            val contentNum = 4 + index * 3
+            val imageNum = 5 + index * 3
+            val scale = min(
+                page.pageWidthPt / page.widthPx.toFloat(),
+                page.pageHeightPt / page.heightPx.toFloat()
+            )
+            val drawW = page.widthPx * scale
+            val drawH = page.heightPx * scale
+            val x = (page.pageWidthPt - drawW) / 2f
+            val y = (page.pageHeightPt - drawH) / 2f
+            writeObject(pageNum) {
+                writeString(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " +
+                        "${page.pageWidthPt.toInt()} ${page.pageHeightPt.toInt()}] " +
+                        "/Resources << /XObject << /Im$index $imageNum 0 R >> >> " +
+                        "/Contents $contentNum 0 R >>"
+                )
+            }
+            val content = "1 1 1 rg 0 0 ${page.pageWidthPt} ${page.pageHeightPt} re f\n" +
+                "q ${drawW} 0 0 ${drawH} $x $y cm /Im$index Do Q\n"
+            writeObject(contentNum) {
+                writeString("<< /Length ${content.toByteArray(Charsets.ISO_8859_1).size} >>\nstream\n")
+                buf.write(content.toByteArray(Charsets.ISO_8859_1))
+                writeString("\nendstream")
+            }
+            writeObject(imageNum) {
+                writeString(
+                    "<< /Type /XObject /Subtype /Image /Width ${page.widthPx} " +
+                        "/Height ${page.heightPx} /ColorSpace /DeviceRGB " +
+                        "/BitsPerComponent 8 /Filter /DCTDecode /Length ${page.jpegBytes.size} >>\nstream\n"
+                )
+                buf.write(page.jpegBytes)
+                writeString("\nendstream")
+            }
+        }
+
+        val xrefOffset = buf.size()
+        val totalObjects = 2 + pages.size * 3
+        writeString("xref\n0 ${totalObjects + 1}\n")
+        writeString("0000000000 65535 f \n")
+        offsets.forEach { writeString(String.format("%010d 00000 n \n", it)) }
+        writeString(
+            "trailer\n<< /Size ${totalObjects + 1} /Root 1 0 R >>\n" +
+                "startxref\n$xrefOffset\n%%EOF\n"
+        )
+        out.write(buf.toByteArray())
+        out.flush()
     }
 
     /** Apre il Share Sheet Android per il PDF generato via FileProvider. */

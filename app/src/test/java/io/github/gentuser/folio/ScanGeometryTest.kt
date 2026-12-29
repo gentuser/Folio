@@ -39,6 +39,69 @@ class ScanGeometryTest {
     }
 
     @Test
+    fun `cornersForAspect fits A4 portrait into square image centered`() {
+        // Immagine quadrata, foglio verticale: altezza piena (0.02..0.98),
+        // larghezza dx = 0.96 * 0.707... centrata.
+        val corners = ScanGeometry.cornersForAspect(1000, 1000, 210f / 297f)
+        val dx = 0.96f * (210f / 297f)
+        assertEquals(0.02f, corners[0].y, 0.0001f)
+        assertEquals(0.98f, corners[2].y, 0.0001f)
+        assertEquals((1f - dx) / 2f, corners[0].x, 0.0001f)
+        assertEquals((1f - dx) / 2f + dx, corners[1].x, 0.0001f)
+    }
+
+    @Test
+    fun `cornersForAspect fits landscape aspect into tall image`() {
+        // Immagine alta, foglio orizzontale: larghezza piena (0.02..0.98),
+        // altezza dy = 0.96 * 0.45 / 1.414... centrata.
+        val corners = ScanGeometry.cornersForAspect(900, 2000, 297f / 210f)
+        val dy = 0.96f * 0.45f / (297f / 210f)
+        assertEquals(0.02f, corners[0].x, 0.0001f)
+        assertEquals(0.98f, corners[1].x, 0.0001f)
+        assertEquals((1f - dy) / 2f, corners[0].y, 0.0001f)
+        assertEquals((1f - dy) / 2f + dy, corners[2].y, 0.0001f)
+    }
+
+    @Test
+    fun `idGuideRect honors ID-1 aspect and stays inside container`() {
+        val rect = ScanGeometry.idGuideRect(1080f, 2400f, 85.6f / 53.98f)
+        assertEquals(1080f * 0.88f, rect.width, 0.01f)
+        assertEquals(rect.width / (85.6f / 53.98f), rect.height, 0.01f)
+        assertEquals(0f + (1080f - rect.width) / 2f, rect.left, 0.01f)
+        assertEquals(2400f * 0.32f, rect.top, 0.01f)
+    }
+
+    @Test
+    fun `idGuideRect caps height at half container for wide aspect`() {
+        val rect = ScanGeometry.idGuideRect(2000f, 1000f, 297f / 210f)
+        assertEquals(500f, rect.height, 0.01f)
+        assertEquals(500f * (297f / 210f), rect.width, 0.01f)
+    }
+
+    @Test
+    fun `initialCropCorners uses explicit ID guide rect when given`() {
+        val guide = ScanGeometry.idGuideRect(1080f, 2400f, 85.6f / 53.98f)
+        val corners = ScanGeometry.initialCropCorners(900, 2000, 1080f, 2400f, guideRect = guide)
+        assertEquals(guide.left / 1080f, corners[0].x, 0.0001f)
+        assertEquals(guide.top / 2400f, corners[0].y, 0.0001f)
+        assertEquals(guide.right / 1080f, corners[1].x, 0.0001f)
+    }
+
+    @Test
+    fun `insetCorners shrinks axis-aligned quad by fraction on each side`() {
+        val rect = listOf(
+            ScanCorner(0.1f, 0.2f), ScanCorner(0.9f, 0.2f),
+            ScanCorner(0.9f, 0.8f), ScanCorner(0.1f, 0.8f)
+        )
+        val inset = ScanGeometry.insetCorners(rect, 0.025f)
+        // 2,5% della larghezza (0.8) = 0.02; 2,5% dell'altezza (0.6) = 0.015.
+        assertEquals(0.12f, inset[0].x, 0.0001f)
+        assertEquals(0.215f, inset[0].y, 0.0001f)
+        assertEquals(0.88f, inset[1].x, 0.0001f)
+        assertEquals(0.785f, inset[3].y, 0.0001f)
+    }
+
+    @Test
     fun `initialCropCorners projects camera guide through FIT_CENTER`() {
         // Con lo stesso ViewPort, la foto ha lo stesso rapporto della preview:
         // preview 1080x2400, bitmap ruota EXIF 900x2000 (stesso rapporto).

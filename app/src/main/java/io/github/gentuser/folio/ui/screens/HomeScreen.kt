@@ -12,6 +12,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -26,6 +27,10 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -36,6 +41,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -53,6 +59,13 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sort
+import androidx.compose.material.icons.outlined.Badge
+import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.DocumentScanner
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.SelectAll
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Surface
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material3.AlertDialog
@@ -62,7 +75,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -105,7 +117,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import io.github.gentuser.folio.data.local.DocumentEntity
 import io.github.gentuser.folio.data.model.WorkspaceNameValidator
@@ -175,6 +189,7 @@ private class HomeDragState {
 @Composable
 fun HomeScreen(
     onNewScan: () -> Unit,
+    onIdCardScan: () -> Unit = {},
     onImport: (File) -> Unit,
     // Click sulla card: lettura (DocumentViewerScreen), non modifica.
     onDocumentClick: (Long) -> Unit,
@@ -191,6 +206,13 @@ fun HomeScreen(
     val chipBounds = remember { mutableStateMapOf<String, Rect>() }
     val chipListState = rememberLazyListState()
     val density = LocalDensity.current
+    // Altezza della barra di navigazione di sistema: la griglia deve
+    // tenerne conto oltre alla bottom bar, cosi' le card non finiscono
+    // mai nascoste sotto i tasti di Android.
+    // Getter @Composable in questa versione di Compose: va letto qui,
+    // non dentro un lambda non-composable.
+    val navigationBars = WindowInsets.navigationBars
+    val navBarBottomDp = with(density) { navigationBars.getBottom(this).toDp() }
     val screenWidthPx = with(density) { LocalConfiguration.current.screenWidthDp.dp.toPx() }
     val dragEdgeThresholdPx = with(density) { 72.dp.toPx() }
     val dragAutoScrollStepPx = with(density) { 8.dp.toPx() }
@@ -223,6 +245,12 @@ fun HomeScreen(
         }
     }
 
+    var selectionMode by remember { mutableStateOf(false) }
+    var showDeleteSelected by remember { mutableStateOf(false) }
+    val exitSelection = {
+        selectionMode = false
+        viewModel.clearSelection()
+    }
     var documentToRename by remember { mutableStateOf<DocumentEntity?>(null) }
     var documentToDelete by remember { mutableStateOf<DocumentEntity?>(null) }
     var documentForActions by remember { mutableStateOf<DocumentEntity?>(null) }
@@ -267,65 +295,133 @@ fun HomeScreen(
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            TopAppBar(
-                title = { Text("Folio", fontWeight = FontWeight.Bold) },
-                actions = {
-                    if (uiState.isExporting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(24.dp),
-                            strokeWidth = 2.dp
-                        )
-                    }
-                    IconButton(onClick = onSettings) {
-                        Icon(Icons.Filled.Settings, contentDescription = "Impostazioni")
-                    }
-                    Box {
-                        IconButton(onClick = { sortMenuExpanded = true }) {
-                            Icon(Icons.Filled.Sort, contentDescription = "Ordina")
+            if (selectionMode) {
+                TopAppBar(
+                    title = { Text("${uiState.selectedIds.size} selezionati") },
+                    navigationIcon = {
+                        IconButton(onClick = exitSelection) {
+                            Icon(Icons.Filled.Close, contentDescription = "Esci dalla selezione")
                         }
-                        DropdownMenu(
-                            expanded = sortMenuExpanded,
-                            onDismissRequest = { sortMenuExpanded = false }
+                    },
+                    actions = {
+                        IconButton(
+                            onClick = { viewModel.selectAll(uiState.documents.map { it.id }) }
                         ) {
-                            DocumentSortOrder.values().forEach { order ->
-                                DropdownMenuItem(
-                                    text = { Text(order.label) },
-                                    leadingIcon = {
-                                        if (uiState.sortOrder == order) {
-                                            Icon(
-                                                Icons.Filled.Check,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        } else {
-                                            Spacer(Modifier.size(18.dp))
+                            Icon(Icons.Outlined.SelectAll, contentDescription = "Seleziona tutti")
+                        }
+                        IconButton(
+                            onClick = { showDeleteSelected = true },
+                            enabled = uiState.selectedIds.isNotEmpty()
+                        ) {
+                            Icon(
+                                Icons.Outlined.Delete,
+                                contentDescription = "Elimina selezionati",
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                )
+            } else {
+                TopAppBar(
+                    title = { Text("Folio", fontWeight = FontWeight.Bold) },
+                    actions = {
+                        if (uiState.isExporting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 2.dp
+                            )
+                        }
+                        IconButton(onClick = { selectionMode = true }) {
+                            Icon(Icons.Outlined.Checklist, contentDescription = "Seleziona")
+                        }
+                        IconButton(onClick = onSettings) {
+                            Icon(Icons.Filled.Settings, contentDescription = "Impostazioni")
+                        }
+                        Box {
+                            IconButton(onClick = { sortMenuExpanded = true }) {
+                                Icon(Icons.Filled.Sort, contentDescription = "Ordina")
+                            }
+                            DropdownMenu(
+                                expanded = sortMenuExpanded,
+                                onDismissRequest = { sortMenuExpanded = false }
+                            ) {
+                                DocumentSortOrder.values().forEach { order ->
+                                    DropdownMenuItem(
+                                        text = { Text(order.label) },
+                                        leadingIcon = {
+                                            if (uiState.sortOrder == order) {
+                                                Icon(
+                                                    Icons.Filled.Check,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            } else {
+                                                Spacer(Modifier.size(18.dp))
+                                            }
+                                        },
+                                        onClick = {
+                                            sortMenuExpanded = false
+                                            viewModel.onSortSelected(order)
                                         }
-                                    },
-                                    onClick = {
-                                        sortMenuExpanded = false
-                                        viewModel.onSortSelected(order)
-                                    }
-                                )
+                                    )
+                                }
                             }
                         }
                     }
-                }
-            )
+                )
+            }
         },
-        floatingActionButton = {
-            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                ExtendedFloatingActionButton(
-                    onClick = { importLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                    icon = { Icon(Icons.Filled.Image, contentDescription = null) },
-                    text = { Text("Importa da Galleria") },
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                )
-                ExtendedFloatingActionButton(
-                    onClick = onNewScan,
-                    icon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                    text = { Text("Nuova Scansione") }
-                )
+        bottomBar = {
+            // Barra inferiore compatta (64.dp) al posto dei 3 FAB giganti:
+            // la griglia resta completamente libera. Lo sfondo del Surface
+            // si estende fino al bordo inferiore dello schermo; solo la
+            // Row interna si solleva con navigationBarsPadding(), cosi' i
+            // pulsanti restano sopra i tasti di sistema e la striscia
+            // sotto resta pulita e opaca.
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                // navigationBarsPadding() PRIMA di height(): il padding
+                // dei tasti di sistema resta sotto e i 72.dp della riga
+                // con le icone non vengono mai sottraiti.
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .height(72.dp)
+                        .padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    BottomAction(
+                        icon = Icons.Outlined.PhotoLibrary,
+                        label = "Galleria",
+                        highlighted = false,
+                        onClick = {
+                            importLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    BottomAction(
+                        icon = Icons.Outlined.DocumentScanner,
+                        label = "Scansiona",
+                        highlighted = true,
+                        onClick = onNewScan,
+                        modifier = Modifier.weight(1f)
+                    )
+                    BottomAction(
+                        icon = Icons.Outlined.Badge,
+                        label = "Documenti ID",
+                        highlighted = false,
+                        onClick = onIdCardScan,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
     ) { padding ->
@@ -456,13 +552,16 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 120.dp)
+                    contentPadding = PaddingValues(bottom = 84.dp + navBarBottomDp)
                 ) {
                     items(uiState.documents, key = { it.id }) { document ->
                         DocumentCard(
                             document = document,
                             dragState = dragState,
                             chipBounds = chipBounds,
+                            isSelectionMode = selectionMode,
+                            isSelected = document.id in uiState.selectedIds,
+                            onToggleSelection = { viewModel.toggleSelection(document.id) },
                             onClick = { onDocumentClick(document.id) },
                             onEdit = { onDocumentEdit(document.id) },
                             onRename = { documentToRename = document },
@@ -471,7 +570,10 @@ fun HomeScreen(
                             onMove = { doc, workspace -> viewModel.moveDocument(doc, workspace) },
                             onMoveRequest = { moveTarget = it },
                             onSaveToPhone = { pendingSaveDocument = it },
-                            onLongPress = { documentForActions = it }
+                            onLongPress = {
+                                selectionMode = true
+                                viewModel.toggleSelection(it.id)
+                            }
                         )
                     }
                 }
@@ -514,6 +616,34 @@ fun HomeScreen(
             }
         }
         }
+    }
+
+    if (showDeleteSelected) {
+        val count = uiState.selectedIds.size
+        AlertDialog(
+            onDismissRequest = { showDeleteSelected = false },
+            title = { Text("Eliminare $count ${if (count == 1) "documento selezionato" else "documenti selezionati"}?") },
+            text = {
+                Text(
+                    "Verranno eliminati definitivamente i documenti selezionati, " +
+                        "con i relativi file e PDF. L'operazione non puo' essere annullata."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteSelected = false
+                        // Solo la flag locale: deleteSelected() legge gli id
+                        // da selectionFlow e li svuota a fine eliminazione.
+                        selectionMode = false
+                        viewModel.deleteSelected()
+                    }
+                ) { Text("Elimina", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteSelected = false }) { Text("Annulla") }
+            }
+        )
     }
 
     documentToRename?.let { document ->
@@ -723,11 +853,58 @@ fun HomeScreen(
     }
 }
 
+/** Singola azione della barra inferiore compatta (icona + etichetta). */
+@Composable
+private fun BottomAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    highlighted: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tint = if (highlighted) MaterialTheme.colorScheme.primary
+    else MaterialTheme.colorScheme.onSurfaceVariant
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier
+            .fillMaxHeight()
+            .clickable(onClick = onClick)
+    ) {
+        if (highlighted) {
+            // Voce centrale: icona 26.dp in pillola primaryContainer.
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer)
+                    .padding(6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    icon, contentDescription = label, tint = tint,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+        } else {
+            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(24.dp))
+        }
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
 @Composable
 private fun DocumentCard(
     document: DocumentEntity,
     dragState: HomeDragState,
     chipBounds: Map<String, Rect>,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    onToggleSelection: () -> Unit = {},
     onClick: () -> Unit,
     onEdit: () -> Unit,
     onRename: () -> Unit,
@@ -755,12 +932,13 @@ private fun DocumentCard(
     val isCardDragging = dragState.draggingId == document.id
 
     Card(
-        onClick = onClick,
+        // In modalita' selezione il click alterna la spunta, non apre il documento.
+        onClick = if (isSelectionMode) onToggleSelection else onClick,
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = if (isCardDragging) CardDefaults.cardElevation(12.dp)
         else CardDefaults.cardElevation(0.dp),
-        border = if (isCardDragging) {
+        border = if (isCardDragging || isSelected) {
             BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
         } else {
             null
@@ -786,8 +964,9 @@ private fun DocumentCard(
                 scaleX = if (isCardDragging) 1.03f else 1f
                 scaleY = if (isCardDragging) 1.03f else 1f
             }
-            .pointerInput(document.id) {
-                detectDragGesturesAfterLongPress(
+            .then(
+                if (isSelectionMode) Modifier else Modifier.pointerInput(document.id) {
+                    detectDragGesturesAfterLongPress(
                     onDragStart = { offset ->
                         dragStartLocal = offset
                         localPosition = offset
@@ -852,8 +1031,9 @@ private fun DocumentCard(
                         dragStartRootPosition = null
                         localPosition = null
                     }
-                )
-            }
+                    )
+                }
+            )
     ) {
         Column {
             Box {
@@ -862,19 +1042,15 @@ private fun DocumentCard(
                     contentDescription = document.title,
                     modifier = Modifier.fillMaxWidth()
                 )
-                // Rimuovi rapida: apre sempre la conferma, mai cancellazione diretta.
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(50))
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Delete,
-                        contentDescription = "Rimuovi",
-                        tint = Color.White
+                if (isSelectionMode) {
+                    Checkbox(
+                        checked = isSelected,
+                        onCheckedChange = { onToggleSelection() },
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(50))
                     )
-                }
+                } else {
                 IconButton(
                     onClick = { menuExpanded = true },
                     modifier = Modifier.align(Alignment.TopEnd)
@@ -923,6 +1099,7 @@ private fun DocumentCard(
                         },
                         onClick = { menuExpanded = false; onDelete() }
                     )
+                }
                 }
             }
             Column(Modifier.padding(12.dp)) {

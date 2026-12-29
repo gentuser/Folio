@@ -84,6 +84,100 @@ class ImageProcessorTest {
     }
 
     @Test
+    fun `frontBack document types have real dimensions and step labels`() {
+        val id1 = io.github.gentuser.folio.data.model.IdDocumentType.CIE_PATENTE_TESSERA
+        assertEquals(85.6f / 53.98f, id1.aspectRatio!!, 0.0001f)
+        assertTrue(id1.frontBack)
+        assertEquals("FRONTE", id1.firstLabel)
+        assertEquals("RETRO", id1.secondLabel)
+        val paper = io.github.gentuser.folio.data.model.IdDocumentType.CI_CARTACEA
+        assertEquals(148f / 105f, paper.aspectRatio!!, 0.0001f)
+        assertEquals("ESTERNO", paper.firstLabel)
+        assertEquals("INTERNO", paper.secondLabel)
+        val passport = io.github.gentuser.folio.data.model.IdDocumentType.PASSPORT
+        assertEquals(176f / 125f, passport.aspectRatio!!, 0.0001f)
+        assertFalse(passport.frontBack)
+        assertEquals(297f / 210f, io.github.gentuser.folio.data.model.IdDocumentType.LIBRETTO_GENERICO.aspectRatio!!, 0.0001f)
+    }
+
+    @Test
+    fun `quadAnglesPlausible strict card range 75 to 105 rejects 69 degree quad`() {
+        fun pt(x: Double, y: Double) = ImageProcessor.DetectionPoint(x, y)
+        val skewed = listOf(pt(0.0, 0.0), pt(10.0, 0.0), pt(13.0, 8.0), pt(3.0, 8.0))
+        // Angoli ~69°/111°: passano il range foglio 65-115, non il range tessere 75-105.
+        assertTrue(ImageProcessor.quadAnglesPlausible(skewed))
+        assertFalse(ImageProcessor.quadAnglesPlausible(skewed, 75.0, 105.0))
+        assertTrue(
+            ImageProcessor.quadAnglesPlausible(
+                listOf(pt(0.0, 0.0), pt(10.0, 0.0), pt(10.0, 8.0), pt(0.0, 8.0)), 75.0, 105.0
+            )
+        )
+    }
+
+    @Test
+    fun `frontBackLayout sizes ID-1 at true physical scale on A4`() {
+        val layout = io.github.gentuser.folio.domain.DocumentComposer.frontBackLayout(
+            1654, 2339, 85.6f, 85.6f / 53.98f
+        )
+        assertEquals((1654 * (85.6f / 210f)).toInt(), layout.cardWidthPx)
+        assertEquals((layout.cardWidthPx / (85.6f / 53.98f)).toInt(), layout.cardHeightPx)
+        assertEquals((2339 * (18f / 297f)).toInt(), layout.gapPx)
+        assertEquals((1654 - layout.cardWidthPx) / 2, layout.startX)
+        val ci = io.github.gentuser.folio.domain.DocumentComposer.frontBackLayout(
+            1654, 2339, 148f, 148f / 105f
+        )
+        assertEquals((1654 * (148f / 210f)).toInt(), ci.cardWidthPx)
+    }
+
+    @Test
+    fun `boxBlurPixels dissolves a single dark pixel`() {
+        val pixels = IntArray(9) { -0x1000000 or (255 shl 16) or (255 shl 8) or 255 }
+        pixels[4] = 0
+        val blurred = ImageProcessor.boxBlurPixels(pixels, 3, 3, radius = 1)
+        assertTrue(((blurred[4] shr 16) and 0xFF) > 200)
+        assertTrue(((blurred[0] shr 16) and 0xFF) > 200)
+    }
+
+    @Test
+    fun `quadAnglesPlausible accepts rectangle and rejects skewed quad`() {
+        fun pt(x: Double, y: Double) = ImageProcessor.DetectionPoint(x, y)
+        assertTrue(
+            ImageProcessor.quadAnglesPlausible(
+                listOf(pt(0.0, 0.0), pt(10.0, 0.0), pt(10.0, 8.0), pt(0.0, 8.0))
+            )
+        )
+        // Parallelogramma fortemente inclinato: angoli ~56°/124°.
+        assertFalse(
+            ImageProcessor.quadAnglesPlausible(
+                listOf(pt(0.0, 0.0), pt(10.0, 0.0), pt(14.0, 6.0), pt(4.0, 6.0))
+            )
+        )
+        assertFalse(ImageProcessor.quadAnglesPlausible(listOf(pt(0.0, 0.0), pt(1.0, 1.0))))
+    }
+
+    @Test
+    fun `sheetMask keeps bright low-chroma and rejects dark saturated`() {
+        fun argb(r: Int, g: Int, b: Int) = -0x1000000 or (r shl 16) or (g shl 8) or b
+        val pixels = intArrayOf(
+            argb(250, 250, 248), // foglio
+            argb(160, 110, 40),  // legno
+            argb(200, 40, 40)    // saturo
+        )
+        val mask = ImageProcessor.sheetMask(pixels, 3, 1)
+        assertTrue(mask[0])
+        assertFalse(mask[1])
+        assertFalse(mask[2])
+    }
+
+    @Test
+    fun `PageFormat aspect ratios match paper sizes`() {
+        assertEquals(210f / 297f, io.github.gentuser.folio.data.model.PageFormat.A4_PORTRAIT.aspectRatio!!, 0.0001f)
+        assertEquals(297f / 210f, io.github.gentuser.folio.data.model.PageFormat.A4_LANDSCAPE.aspectRatio!!, 0.0001f)
+        assertEquals(216f / 279f, io.github.gentuser.folio.data.model.PageFormat.LETTER.aspectRatio!!, 0.0001f)
+        assertEquals(null, io.github.gentuser.folio.data.model.PageFormat.AUTO.aspectRatio)
+    }
+
+    @Test
     fun `autoPixelSize preserves crop aspect with long side at max`() {
         val (w, h) = ImageProcessor.autoPixelSize(1.5f)
         assertEquals(ImageProcessor.FULL_RES_MAX_DIMENSION, w)

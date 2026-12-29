@@ -2,6 +2,7 @@ package io.github.gentuser.folio.ui.screens
 
 import android.app.Application
 import android.graphics.Bitmap
+import android.util.Log
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -35,9 +36,10 @@ import java.util.Locale
 
 data class CropUiState(
     val isLoading: Boolean = true,
-    // Foto originale decodificata, mai warpata: base per la tab Ritaglio.
+    // Sorgente preview (1280px max): base del filtro live in editor.
     val sourceBitmap: Bitmap? = null,
-    // Anteprima warpata + filtro + regolazioni: usata solo nella tab Filtri.
+    // Sorgente preview + filtro + regolazioni (senza warp): mostrata in
+    // editor sotto le maniglie di ritaglio. Il warp avviene al salvataggio.
     val previewBitmap: Bitmap? = null,
     // Default: rettangolo dritto allineato alla cornice vista in fotocamera
     // (proiezione FIT_CENTER via ScanGeometry), mai rilevamento automatico.
@@ -101,10 +103,16 @@ class CropEnhanceViewModel(
     private val _events = MutableSharedFlow<CropEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<CropEvent> = _events.asSharedFlow()
 
+    // Sorgente preview UNA volta a 1280px max: i filtri/regolazioni
+    // girano sempre su questa, mai sulla bitmap a piena risoluzione.
     private var previewSource: Bitmap? = null
-    private var previewJob: Job? = null
+    // Job cancellabile: un nuovo filtro/regolazione cancella il lavoro
+    // precedente, solo l'ultimo cliccato viene portato a termine.
+    private var filterJob: Job? = null
     /** Dimensione del preview al caricamento: fissa i vertici iniziali e "Ripristina". */
     private var initialPreviewSize: Pair<Int, Int>? = null
+    /** True se la sorgente e' il foglio A4 gia' composto (fronte/retro): ritaglio a tutto foglio. */
+    private var openedComposedA4 = false
 
     init {
         loadPreviewSource()
@@ -114,6 +122,9 @@ class CropEnhanceViewModel(
     }
 
     private fun loadPreviewSource() {
+        // Consumato subito: un solo caricamento puo' essere "composto".
+        openedComposedA4 = scanSession?.lastComposedA4?.value == true
+        scanSession?.setLastComposedA4(false)
         viewModelScope.launch {
             val bitmap = withContext(Dispatchers.IO) {
                 ImageProcessor.decodeSampledBitmapFromFile(sourceFile, ImageProcessor.PREVIEW_MAX_DIMENSION)
@@ -131,28 +142,55 @@ class CropEnhanceViewModel(
             initialPreviewSize = scanSession?.lastPreviewSize?.value
             val (previewW, previewH) = initialPreviewSize?.let { it.first.toFloat() to it.second.toFloat() }
                 ?: (null to null)
-            _uiState.update {
-                it.copy(
-                    sourceBitmap = bitmap,
-                    corners = ScanGeometry.initialCropCorners(bitmap.width, bitmap.height, previewW, previewH)
-                )
+            if (openedComposedA4) {
+                // Foglio A4 gia' composto da DocumentComposer: niente
+                // doppio bordo — formato A4 Vert. e ritaglio sui bordi
+                // completi del foglio, pronto da salvare.
+                _uiState.update {
+                    it.copy(
+                        sourceBitmap = bitmap,
+                        corners = listOf(
+                            ScanCorner(0f, 0f), ScanCorner(1f, 0f),
+                            ScanCorner(1f, 1f), ScanCorner(0f, 1f)
+                        ),
+                        format = PageFormat.A4_PORTRAIT
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        sourceBitmap = bitmap,
+                        // Modalita' fronte/retro: i vertici partono esattamente
+                        // dalla cornice tessera vista in fotocamera (auto-ritaglio).
+                        corners = ScanGeometry.initialCropCorners(
+                            bitmap.width, bitmap.height, previewW, previewH,
+                            guideRect = scanSession?.lastIdGuideRect?.value
+                        )
+                    )
+                }
             }
             schedulePreview(initial = true)
         }
     }
 
+    /**
+     * Anteprima live: filtro + regolazioni sulla sorgente preview
+     * (1280px max), SENZA warp — il riquadro con le maniglie resta in
+     * coordinate sorgente sopra l'immagine filtrata. Il warp a piena
+     * risoluzione avviene solo al salvataggio. Le bitmap non vengono
+     * mai riciclate qui: restano referenziate finche' Compose le mostra.
+     */
     private fun schedulePreview(initial: Boolean = false) {
-        previewJob?.cancel()
-        previewJob = viewModelScope.launch {
+        filterJob?.cancel()
+        filterJob = viewModelScope.launch {
             if (!initial) delay(70)
             val src = previewSource ?: return@launch
             val state = _uiState.value
             val rendered = withContext(Dispatchers.Default) {
-                val (warped, _) = ImageProcessor.warpToFormat(src, state.corners, state.format)
-                val filtered = ImageProcessor.applyFilter(warped, state.filter)
+                val filtered = ImageProcessor.applyFilter(src, state.filter)
                 ImageProcessor.applyManualAdjustments(
                     filtered, state.brightness, state.contrast, state.exposure
-                ).let { ImageProcessor.downscaleBitmap(it, ImageProcessor.PREVIEW_MAX_DIMENSION) }
+                )
             }
             _uiState.update { it.copy(isLoading = false, previewBitmap = rendered) }
         }
@@ -172,8 +210,9 @@ class CropEnhanceViewModel(
     /**
      * "Rileva foglio": rilevamento automatico dei bordi inclinati, solo su
      * richiesta esplicita. Aggiorna i vertici soltanto se viene trovato un
-     * quadrilatero valido (area 15-95%, convesso); altrimenti li mantiene
-     * dove sono e avvisa con Snackbar via [CropEvent.SheetNotDetected].
+     * quadrilatero valido (area >= 40%, convesso, angoli 65°–115°);
+     * altrimenti ripiega sul margine 0.02–0.98 e avvisa con Snackbar
+     * via [CropEvent.SheetNotDetected].
      */
     fun adjustProportions() {
         if (_uiState.value.isDetecting || previewSource == null) return
@@ -190,6 +229,12 @@ class CropEnhanceViewModel(
             if (detected != null) {
                 onCornersChanged(detected)
             } else {
+                // Fallback sicuro: riquadro sui bordi della foto con
+                // leggero margine (0.02–0.98), mai un quad azzardato.
+                _uiState.update {
+                    it.copy(corners = ScanGeometry.asymmetricInset(0.02f, 0.02f))
+                }
+                schedulePreview()
                 _events.emit(CropEvent.SheetNotDetected)
             }
         }
@@ -197,11 +242,29 @@ class CropEnhanceViewModel(
 
     /** Torna istantaneamente alla cornice di guida vista durante lo scatto. */
     fun resetCorners() {
+        if (openedComposedA4) {
+            // Foglio A4 composto: "Ripristina" = tutto il foglio.
+            _uiState.update {
+                it.copy(
+                    corners = listOf(
+                        ScanCorner(0f, 0f), ScanCorner(1f, 0f),
+                        ScanCorner(1f, 1f), ScanCorner(0f, 1f)
+                    ),
+                    format = PageFormat.A4_PORTRAIT,
+                    errorMessage = null
+                )
+            }
+            schedulePreview()
+            return
+        }
         val src = previewSource
         val corners = if (src != null) {
             val (previewW, previewH) = initialPreviewSize?.let { it.first.toFloat() to it.second.toFloat() }
                 ?: (null to null)
-            ScanGeometry.initialCropCorners(src.width, src.height, previewW, previewH)
+            ScanGeometry.initialCropCorners(
+                src.width, src.height, previewW, previewH,
+                guideRect = scanSession?.lastIdGuideRect?.value
+            )
         } else {
             ScanGeometry.initialCropCorners(1, 1)
         }
@@ -210,6 +273,9 @@ class CropEnhanceViewModel(
     }
 
     fun onFormatChanged(format: PageFormat) {
+        // Il formato riguarda SOLO l'esportazione PDF: i 4 vertici di
+        // ritaglio non vengono mai spostati o ridimensionati. Il ritaglio
+        // resta libero e controllato solo dall'utente (o da "Rileva foglio").
         _uiState.update { it.copy(format = format) }
         schedulePreview()
     }
@@ -332,6 +398,7 @@ class CropEnhanceViewModel(
                         orientation = page.orientation
                     )
                 }
+                var pdfFile: File? = null
                 when (destination) {
                     SaveDestination.SAF -> {
                         val uri = requireNotNull(outputUri) {
@@ -360,6 +427,7 @@ class CropEnhanceViewModel(
                             outputUri = null,
                             quality = quality
                         )
+                        pdfFile = outputFile
                         persistToArchive(
                             allPages,
                             title = safeName.removeSuffix(".pdf"),
@@ -368,6 +436,15 @@ class CropEnhanceViewModel(
                         )
                     }
                 }
+                // Verifica peso reale: PDF vs processed (.jpg) vs originale.
+                // totalSizeBytes usa pdfFile.length() quando il PDF esiste
+                // (vedi DocumentRepository.refreshDocumentStats).
+                Log.d(
+                    "FolioSize",
+                    "PDF=${pdfFile?.length() ?: -1} B, " +
+                        "processed=${File(current.processedPath).length()} B, " +
+                        "original=${sourceFile.length()} B"
+                )
                 scanSession?.clearPendingPages()
                 _uiState.update { it.copy(isSaving = false) }
                 _events.emit(

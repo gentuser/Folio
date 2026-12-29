@@ -35,9 +35,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.DocumentScanner
-import androidx.compose.material.icons.filled.ContentCut
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
+import androidx.activity.compose.BackHandler
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -101,25 +100,29 @@ import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
-private enum class CropMode { CROP, FILTER }
-
 @Composable
 fun CropAndEnhanceScreen(
     documentId: Long,
     pageId: Long,
     onBack: () -> Unit,
-    onSaved: (Long) -> Unit,
     onSaveAndAddAnother: (Long) -> Unit,
     viewModel: CropEnhanceViewModel,
     scanSessionViewModel: ScanSessionViewModel,
-    onPdfSaved: () -> Unit = {}
+    // Torna alla Home: solo su "Finito" esplicito o tasto Indietro
+    // dopo un salvataggio completato (mai in automatico).
+    onFinished: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val workspaces by viewModel.workspaces.collectAsState()
     val pendingPages by scanSessionViewModel.pendingPages.collectAsState()
-    var mode by remember { mutableStateOf(CropMode.CROP) }
     var showSaveDialog by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    // Dopo un salvataggio completato, Indietro va subito alla Home
+    // invece di ricadere nelle schermate di scatto/ritaglio passate.
+    // Prima del salvataggio resta il comportamento standard (popBackStack).
+    BackHandler(enabled = saved) { onFinished() }
 
     LaunchedEffect(viewModel) {
         viewModel.events.collect { event ->
@@ -129,15 +132,21 @@ fun CropAndEnhanceScreen(
                     onSaveAndAddAnother(documentId)
                 }
                 is CropEvent.PdfSaved -> {
+                    // Resta nella schermata: conferma non invasiva e
+                    // pulsante "Finito" nella TopAppBar.
                     snackbarHostState.showSnackbar(event.message)
-                    onPdfSaved()
+                    saved = true
                 }
                 is CropEvent.LegacySaved -> {
-                    if (event.addAnotherPage) onSaveAndAddAnother(event.documentId)
-                    else onSaved(event.documentId)
+                    if (event.addAnotherPage) {
+                        onSaveAndAddAnother(event.documentId)
+                    } else {
+                        snackbarHostState.showSnackbar("Documento salvato")
+                        saved = true
+                    }
                 }
                 is CropEvent.SheetNotDetected -> {
-                    snackbarHostState.showSnackbar("Foglio non rilevato, regola i bordi manualmente")
+                    snackbarHostState.showSnackbar("Bordi automatici non chiari, rifinisci manualmente")
                 }
             }
         }
@@ -151,6 +160,11 @@ fun CropAndEnhanceScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Indietro")
+                    }
+                },
+                actions = {
+                    if (saved) {
+                        Button(onClick = onFinished) { Text("Finito") }
                     }
                 }
             )
@@ -179,46 +193,23 @@ fun CropAndEnhanceScreen(
                     .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
             ) {
                 CropEditor(
-                    // Ritaglio: foto originale intera + maniglie. Filtri: solo
-                    // il foglio warpato/filtrato, senza overlay di ritaglio.
-                    // Padding interno: i cerchi sugli angoli e le maniglie
+                    // Schermata unica: sorgente preview con filtro+regolazioni
+                    // applicati in tempo reale, maniglie di ritaglio sempre
+                    // visibili e trascinabili sopra di essa. Il warp avviene
+                    // solo al salvataggio. Padding interno: cerchi e maniglie
                     // laterali non vengono mai tagliati dal bordo del Box.
-                    bitmap = if (mode == CropMode.CROP) uiState.sourceBitmap else uiState.previewBitmap,
+                    bitmap = uiState.previewBitmap ?: uiState.sourceBitmap,
                     corners = uiState.corners,
-                    showHandles = mode == CropMode.CROP,
+                    showHandles = true,
                     onCornersChanged = viewModel::onCornersChanged,
                     modifier = Modifier.fillMaxSize().padding(16.dp)
                 )
             }
 
-            // --- Modalita' ---
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilterChip(
-                    selected = mode == CropMode.CROP,
-                    onClick = { mode = CropMode.CROP },
-                    label = { Text("Ritaglio / Formato") },
-                    leadingIcon = {
-                        Icon(Icons.Filled.ContentCut, contentDescription = null, modifier = Modifier.size(18.dp))
-                    }
-                )
-                FilterChip(
-                    selected = mode == CropMode.FILTER,
-                    onClick = { mode = CropMode.FILTER },
-                    label = { Text("Filtri") },
-                    leadingIcon = {
-                        Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
-                    }
-                )
-            }
-
-            // --- Barra inferiore contestuale: altezza limitata e scrollabile,
-            // cosi' l'anteprima (weight 1f sopra) resta grande e non viene
-            // mai schiacciata dagli slider. La barra Salva resta fuori. ---
+            // --- Controlli unificati: filtri sempre visibili, poi
+            // Rileva foglio/Ripristina, Formato e regolazioni. Altezza
+            // limitata e scrollabile, cosi' l'anteprima (weight 1f sopra)
+            // resta grande e non viene mai schiacciata dagli slider. ---
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -226,128 +217,127 @@ fun CropAndEnhanceScreen(
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp)
             ) {
-                if (mode == CropMode.CROP) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = { viewModel.adjustProportions() },
-                            enabled = !uiState.isDetecting && !uiState.isSaving && uiState.sourceBitmap != null,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            if (uiState.isDetecting) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp), strokeWidth = 2.dp,
-                                    color = Color.White
-                                )
-                            } else {
-                                Icon(
-                                    Icons.Outlined.DocumentScanner,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                            }
-                            Text("Rileva foglio")
-                        }
-                        OutlinedButton(
-                            onClick = { viewModel.resetCorners() },
-                            enabled = !uiState.isDetecting && !uiState.isSaving && uiState.previewBitmap != null
-                        ) { Text("Ripristina") }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Text("Formato", style = MaterialTheme.typography.labelLarge)
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        PageFormat.values().forEach { format ->
-                            FilterChip(
-                                selected = uiState.format == format,
-                                onClick = { viewModel.onFormatChanged(format) },
-                                label = { Text(format.label) }
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    // Effetto esplicito della scelta sul PDF finale: l'anteprima
-                    // warpata e la pagina PdfExporter usano lo stesso formato.
-                    Text(
-                        formatEffectLabel(uiState.format),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        "Inizia da un ritaglio dritto: trascina angoli e maniglie laterali per regolare i bordi, " +
-                            "oppure premi \"Rileva foglio\" per rilevare automaticamente l'inclinazione del foglio.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    Text("Filtro", style = MaterialTheme.typography.labelLarge)
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        PageFilter.values().forEach { filter ->
-                            FilterChip(
-                                selected = uiState.filter == filter,
-                                onClick = { viewModel.onFilterChanged(filter) },
-                                label = { Text(filter.label) }
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                        Column(Modifier.padding(12.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    "Applica a tutte le pagine",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Switch(
-                                    checked = uiState.applyToAll,
-                                    enabled = documentId != -1L,
-                                    onCheckedChange = viewModel::onApplyToAllChanged
-                                )
-                            }
-                            AdjustmentSlider(
-                                label = "Luminosità",
-                                value = uiState.brightness,
-                                range = -100f..100f,
-                                onValueChange = viewModel::onBrightnessChanged
-                            )
-                            AdjustmentSlider(
-                                label = "Contrasto",
-                                value = uiState.contrast,
-                                range = 0.5f..2.0f,
-                                onValueChange = viewModel::onContrastChanged
-                            )
-                            AdjustmentSlider(
-                                label = "Esposizione / Ombre",
-                                value = uiState.exposure,
-                                range = -100f..100f,
-                                onValueChange = viewModel::onExposureChanged
-                            )
-                            OutlinedButton(
-                                onClick = viewModel::resetAdjustments,
-                                modifier = Modifier.align(Alignment.End)
-                            ) { Text("Ripristina") }
-                        }
+                Text("Filtro", style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    PageFilter.values().forEach { filter ->
+                        FilterChip(
+                            selected = uiState.filter == filter,
+                            onClick = { viewModel.onFilterChanged(filter) },
+                            label = { Text(filter.label) }
+                        )
                     }
                 }
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { viewModel.adjustProportions() },
+                        enabled = !uiState.isDetecting && !uiState.isSaving && uiState.sourceBitmap != null,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        if (uiState.isDetecting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp), strokeWidth = 2.dp,
+                                color = Color.White
+                            )
+                        } else {
+                            Icon(
+                                Icons.Outlined.DocumentScanner,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text("Rileva foglio")
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.resetCorners() },
+                        enabled = !uiState.isDetecting && !uiState.isSaving && uiState.sourceBitmap != null
+                    ) { Text("Ripristina") }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("Formato", style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    PageFormat.values().forEach { format ->
+                        FilterChip(
+                            selected = uiState.format == format,
+                            onClick = { viewModel.onFormatChanged(format) },
+                            label = { Text(format.label) }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                // Effetto esplicito della scelta sul PDF finale: il warp
+                // a piena risoluzione e la pagina PdfExporter usano lo
+                // stesso formato e i vertici adattati all'aspetto.
+                Text(
+                    formatEffectLabel(uiState.format),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(12.dp))
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    Column(Modifier.padding(12.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                "Applica a tutte le pagine",
+                                style = MaterialTheme.typography.labelLarge,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Switch(
+                                checked = uiState.applyToAll,
+                                enabled = documentId != -1L,
+                                onCheckedChange = viewModel::onApplyToAllChanged
+                            )
+                        }
+                        AdjustmentSlider(
+                            label = "Luminosit\u00e0",
+                            value = uiState.brightness,
+                            range = -100f..100f,
+                            onValueChange = viewModel::onBrightnessChanged
+                        )
+                        AdjustmentSlider(
+                            label = "Contrasto",
+                            value = uiState.contrast,
+                            range = 0.5f..2.0f,
+                            onValueChange = viewModel::onContrastChanged
+                        )
+                        AdjustmentSlider(
+                            label = "Esposizione / Ombre",
+                            value = uiState.exposure,
+                            range = -100f..100f,
+                            onValueChange = viewModel::onExposureChanged
+                        )
+                        OutlinedButton(
+                            onClick = viewModel::resetAdjustments,
+                            modifier = Modifier.align(Alignment.End)
+                        ) { Text("Ripristina") }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    "Inizia da un ritaglio dritto: trascina angoli e maniglie laterali per regolare i bordi, " +
+                        "oppure premi \"Rileva foglio\" per rilevare automaticamente l'inclinazione del foglio.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
             if (pendingPages.isNotEmpty()) {
@@ -674,20 +664,23 @@ private fun AdjustmentSlider(
 private fun valueText(value: Float, range: ClosedFloatingPointRange<Float>): String =
     if (range.start < 0f) "${value.toInt()}" else "${(value * 100).toInt()}%"
 
-/** Effetto esplicito della scelta Formato sul PDF finale (e sull'anteprima warpata). */
+/**
+ * Effetto esplicito della scelta Formato: riguarda SOLO il PDF finale,
+ * mai i bordi di ritaglio (che restano liberi e sotto controllo utente).
+ */
 private fun formatEffectLabel(format: PageFormat): String = when (format) {
     PageFormat.A4_PORTRAIT ->
-        "Pagina PDF: A4 verticale (210 × 297 mm) — anteprima e PDF adattati a questo foglio."
+        "Solo esportazione PDF: l'immagine ritagliata verrà centrata su A4 verticale (595 × 842 pt) senza tagliare i bordi."
     PageFormat.A4_LANDSCAPE ->
-        "Pagina PDF: A4 orizzontale (297 × 210 mm) — anteprima e PDF adattati a questo foglio."
+        "Solo esportazione PDF: l'immagine ritagliata verrà centrata su A4 orizzontale (842 × 595 pt) senza tagliare i bordi."
     PageFormat.LETTER ->
-        "Pagina PDF: Lettera (216 × 279 mm) — l'orientamento segue il ritaglio."
+        "Solo esportazione PDF: l'immagine ritagliata verrà centrata su Lettera (612 × 792 pt) senza tagliare i bordi."
     PageFormat.AUTO ->
-        "Pagina PDF: proporzioni originali del ritaglio, senza foglio A4 fisso."
+        "Solo esportazione PDF: la pagina PDF avrà le proporzioni reali dell'immagine ritagliata."
     PageFormat.FREE ->
-        "Pagina PDF: proporzioni libere del ritaglio."
+        "Solo esportazione PDF: la pagina PDF avrà le proporzioni libere dell'immagine ritagliata."
     PageFormat.RECEIPT ->
-        "Pagina PDF: ricevuta stretta, altezza proporzionata al ritaglio."
+        "Solo esportazione PDF: la pagina PDF sarà una ricevuta stretta, proporzionata al ritaglio."
 }
 
 @Composable

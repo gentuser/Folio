@@ -21,6 +21,7 @@ import androidx.camera.core.UseCaseGroup
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -34,21 +35,33 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -59,6 +72,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,6 +90,14 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import com.google.common.util.concurrent.ListenableFuture
+import io.github.gentuser.folio.data.model.IdDocumentType
+import io.github.gentuser.folio.data.model.PageFormat
+import io.github.gentuser.folio.data.model.ScanGeometry
+import io.github.gentuser.folio.domain.DocumentComposer
+import io.github.gentuser.folio.domain.ImageProcessor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import io.github.gentuser.folio.data.repository.DocumentRepository
 import kotlinx.coroutines.delay
 import java.io.File
@@ -191,8 +213,16 @@ private fun CameraScreenContent(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
     val batchFiles by viewModel.batchFiles.collectAsState()
     val pendingPages by scanSessionViewModel.pendingPages.collectAsState()
+    // Modalita' tessera: impostata dalla Home ("Carte di identita'") o
+    // dal selettore rapido in basso. GENERALE = guida documento classica.
+    val idCardType by scanSessionViewModel.idCardType.collectAsState()
+    val idCardFrontFile by scanSessionViewModel.idCardFrontFile.collectAsState()
+    val idCardBackFile by scanSessionViewModel.idCardBackFile.collectAsState()
+    val selectedIdType = idCardType ?: IdDocumentType.GENERALE
+    val frontBackMode = selectedIdType != IdDocumentType.GENERALE
     val isFlashOn by viewModel.isFlashOn.collectAsState()
     val autoCapture by viewModel.autoCaptureEnabled.collectAsState()
     var isBinding by remember { mutableStateOf(true) }
@@ -219,8 +249,14 @@ private fun CameraScreenContent(
             ContextCompat.getMainExecutor(context),
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                    viewModel.addCapture(file)
-                    onCapture(file, documentId)
+                    if (frontBackMode) {
+                        // Resta in fotocamera: riempie lo slot vuoto successivo.
+                        if (idCardFrontFile == null) scanSessionViewModel.setIdCardFrontFile(file)
+                        else if (idCardBackFile == null) scanSessionViewModel.setIdCardBackFile(file)
+                    } else {
+                        viewModel.addCapture(file)
+                        onCapture(file, documentId)
+                    }
                 }
 
                 override fun onError(exception: ImageCaptureException) {
@@ -238,6 +274,19 @@ private fun CameraScreenContent(
     val boundOnce = remember { mutableStateOf(false) }
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
     var previewSize by remember { mutableStateOf(Pair(0, 0)) }
+
+    // Registra la cornice tessera (coordinate PreviewView) perche' l'editor
+    // parta con i vertici esattamente sulla guida vista durante lo scatto.
+    LaunchedEffect(previewSize, selectedIdType) {
+        val aspect = selectedIdType.aspectRatio
+        scanSessionViewModel.setLastIdGuideRect(
+            if (frontBackMode && aspect != null && previewSize.first > 0 && previewSize.second > 0) {
+                io.github.gentuser.folio.data.model.ScanGeometry.idGuideRect(
+                    previewSize.first.toFloat(), previewSize.second.toFloat(), aspect
+                )
+            } else null
+        )
+    }
 
     // Bind una sola volta, solo quando la PreviewView ha dimensioni reali:
     // `previewView.viewPort` (usato dal UseCaseGroup) richiede larghezza/
@@ -314,6 +363,78 @@ private fun CameraScreenContent(
         }
     }
 
+
+    /**
+     * Compone i due scatti (o il singolo passaporto) su A4 verticale,
+     * ritagliandoli automaticamente sulla cornice guida (EXIF gestito
+     * dalla decodifica), poi apre l'editor sul foglio composto.
+     */
+    fun generateFinalImage() {
+        val type = selectedIdType
+        val front = idCardFrontFile ?: return
+        val back = idCardBackFile
+        if (type.frontBack && back == null) return
+        scope.launch {
+            val composed = withContext(Dispatchers.IO) {
+                val (previewW, previewH) = previewSize
+                val guide = if (previewW > 0 && previewH > 0) {
+                    scanSessionViewModel.lastIdGuideRect.value
+                } else null
+                fun cropToGuide(file: File): android.graphics.Bitmap {
+                    val decoded = ImageProcessor.decodeSampledBitmapFromFile(
+                        file, ImageProcessor.FULL_RES_MAX_DIMENSION
+                    ) ?: error("Impossibile leggere lo scatto")
+                    // 1) Ritaglio dritto sulla cornice guida con inset
+                    //    di sicurezza 2,5%: il tavolo non entra mai.
+                    val guideCorners = ScanGeometry.initialCropCorners(
+                        decoded.width, decoded.height,
+                        previewW.toFloat(), previewH.toFloat(), guideRect = guide
+                    )
+                    val tight = ImageProcessor.warpToFormat(
+                        decoded, ScanGeometry.insetCorners(guideCorners, 0.025f),
+                        PageFormat.AUTO
+                    ).first
+                    // 2) Rilevamento stretto sul SOLO ritaglio: se la
+                    //    tessera e' un quadretto sicuro (area > 65%,
+                    //    angoli 75°–105°) raddrizza con perspective
+                    //    transform; altrimenti resta il ritaglio dritto.
+                    val detected = ImageProcessor.detectCardCorners(tight)
+                    if (detected == null) return tight
+                    val straightened = ImageProcessor.warpToFormat(
+                        tight, detected, PageFormat.AUTO
+                    ).first
+                    tight.recycle()
+                    return straightened
+                }
+                val frontBitmap = cropToGuide(front)
+                val result = if (type.frontBack) {
+                    DocumentComposer.composeFrontBackA4(
+                        frontBitmap,
+                        cropToGuide(back!!),
+                        aspect = type.aspectRatio ?: 85.6f / 53.98f,
+                        // Scala reale 1:1: larghezza fisica del formato.
+                        widthMm = when (type) {
+                            IdDocumentType.CIE_PATENTE_TESSERA -> 85.6f
+                            IdDocumentType.CI_CARTACEA -> 148f
+                            else -> 0.80f * DocumentComposer.A4_WIDTH_MM
+                        }
+                    )
+                } else {
+                    DocumentComposer.composeSingleA4(frontBitmap, widthMm = 176f)
+                }
+                val dest = repository.newSessionPageFile()
+                ImageProcessor.saveBitmapJpeg(result, dest, quality = 95)
+                result.recycle()
+                dest
+            }
+            scanSessionViewModel.clearIdCardSlots()
+            scanSessionViewModel.setLastIdGuideRect(null)
+            // Foglio A4 gia' composto: l'editor apre a tutto foglio.
+            scanSessionViewModel.setLastComposedA4(true)
+            onCapture(composed, documentId)
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -334,7 +455,8 @@ private fun CameraScreenContent(
             )
         }
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            Box(Modifier.fillMaxWidth().weight(1f)) {
             AndroidView(
                 factory = { ctx ->
                     PreviewView(ctx).apply {
@@ -364,8 +486,47 @@ private fun CameraScreenContent(
                 camera?.let { if (isFlashOn) it.cameraControl.enableTorch(true) else it.cameraControl.enableTorch(false) }
             }
 
-            // Overlay: quad di guida con angoli arrotondati / brackets.
-            DocumentGuideOverlay(Modifier.fillMaxSize())
+            // Overlay: in modalita' fronte/retro, scrim scuro con "buco"
+            // trasparente alle proporzioni reali del formato; altrimenti
+            // quad di guida documento con brackets.
+            if (frontBackMode && selectedIdType.aspectRatio != null) {
+                IdCardGuideOverlay(Modifier.fillMaxSize(), selectedIdType.aspectRatio)
+            } else {
+                DocumentGuideOverlay(Modifier.fillMaxSize())
+            }
+
+            // Badge di istruzione del flusso guidato fronte -> retro.
+            if (frontBackMode) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer
+                        ),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                if (selectedIdType.frontBack) {
+                                    if (idCardFrontFile == null) "Step 1/2 — Inquadra il ${selectedIdType.firstLabel}"
+                                    else "Step 2/2 — Inquadra il ${selectedIdType.secondLabel}"
+                                } else {
+                                    "Inquadra la ${selectedIdType.firstLabel}"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                }
+            }
 
             if (isBinding) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -373,12 +534,65 @@ private fun CameraScreenContent(
                 }
             }
 
+            }
             Column(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(16.dp)
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
+                // Selettore modalita': Documento (standard) o Fronte/Retro.
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp)
+                ) {
+                    SegmentedButton(
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                        onClick = { scanSessionViewModel.setIdCardType(IdDocumentType.GENERALE) },
+                        selected = !frontBackMode,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Documento") }
+                    SegmentedButton(
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                        onClick = {
+                            if (!frontBackMode) {
+                                scanSessionViewModel.setIdCardType(
+                                    IdDocumentType.CIE_PATENTE_TESSERA
+                                )
+                            }
+                        },
+                        selected = frontBackMode,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Fronte / Retro") }
+                }
+                // Formati fronte/retro con dimensioni reali e ratio esatto.
+                if (frontBackMode) {
+                    LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(
+                            IdDocumentType.values().filter { it != IdDocumentType.GENERALE },
+                            key = { it.name }
+                        ) { type ->
+                            FilterChip(
+                                selected = selectedIdType == type,
+                                onClick = { scanSessionViewModel.setIdCardType(type) },
+                                label = {
+                                    Column {
+                                        Text(type.label)
+                                        Text(
+                                            type.dimensionsLabel,
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
                 if (pendingPages.isNotEmpty()) {
                     Row(
                         modifier = Modifier
@@ -401,7 +615,7 @@ private fun CameraScreenContent(
                         }
                     }
                 }
-                if (batchFiles.isNotEmpty()) {
+                if (!frontBackMode && batchFiles.isNotEmpty()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -420,6 +634,50 @@ private fun CameraScreenContent(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                             )
                         }
+                    }
+                }
+                if (frontBackMode) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CaptureSlot(
+                            label = selectedIdType.firstLabel,
+                            file = idCardFrontFile,
+                            onClear = { scanSessionViewModel.setIdCardFrontFile(null) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        CaptureSlot(
+                            label = selectedIdType.secondLabel ?: "Retro",
+                            file = idCardBackFile,
+                            onClear = { scanSessionViewModel.setIdCardBackFile(null) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                // Modalita' fronte/retro: "Genera foglio" a larghezza
+                // piena sotto gli slot, cosi' il tasto di scatto resta
+                // centrato e pulito (niente testo lungo schiacciato a destra).
+                if (frontBackMode) {
+                    Button(
+                        onClick = { generateFinalImage() },
+                        enabled = if (selectedIdType.frontBack) {
+                            idCardFrontFile != null && idCardBackFile != null
+                        } else {
+                            idCardFrontFile != null
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp)
+                    ) {
+                        Text(
+                            "Genera foglio",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
                 errorMessage?.let {
@@ -466,16 +724,69 @@ private fun CameraScreenContent(
                             modifier = Modifier.size(34.dp)
                         )
                     }
-                    Button(
-                        onClick = { onNext(documentId) },
-                        enabled = batchFiles.isNotEmpty() || documentId != null,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Avanti")
-                        Spacer(Modifier.width(4.dp))
-                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null)
+                    if (frontBackMode) {
+                        // "Genera foglio" e' sopra: spacer simmetrico al
+                        // switch Auto, cosi' il tasto di scatto e' centrato.
+                        Spacer(Modifier.weight(1f))
+                    } else {
+                        Button(
+                            onClick = { onNext(documentId) },
+                            enabled = batchFiles.isNotEmpty() || documentId != null,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                "Avanti →",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
+            }
+        }
+    }
+}
+
+
+/** Slot fronte/retro: riquadro vuoto con etichetta, o miniatura + X per rifare. */
+@Composable
+private fun CaptureSlot(
+    label: String,
+    file: File?,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .height(72.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+            .border(1.dp, MaterialTheme.colorScheme.onSurfaceVariant, RoundedCornerShape(12.dp))
+    ) {
+        if (file == null) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(label, style = MaterialTheme.typography.labelLarge)
+            }
+        } else {
+            val thumb = remember(file) {
+                ImageProcessor.decodeSampledBitmapFromFile(file, 480)
+            }
+            if (thumb != null) {
+                Image(
+                    bitmap = thumb.asImageBitmap(),
+                    contentDescription = label,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            IconButton(
+                onClick = onClear,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .size(28.dp)
+            ) {
+                Icon(Icons.Filled.Close, contentDescription = "Rifai $label", modifier = Modifier.size(16.dp))
             }
         }
     }
@@ -545,6 +856,37 @@ private fun DocumentGuideOverlay(modifier: Modifier = Modifier) {
         bracket(right, bottom, right - corner, bottom)
         bracket(left + corner, bottom, left, bottom)
         bracket(left, bottom, left, bottom - corner)
+    }
+}
+
+/**
+ * Cornice guida per tessere fronte/retro: scrim scuro semi-trasparente
+ * con "buco" trasparente (rettangolo arrotondato, bordo bianco)
+ * dimensionato con [ScanGeometry.idGuideRect] all'aspect ratio reale
+ * del formato selezionato.
+ */
+@Composable
+private fun IdCardGuideOverlay(modifier: Modifier = Modifier, aspect: Float) {
+    Canvas(modifier) {
+        val hole = io.github.gentuser.folio.data.model.ScanGeometry.idGuideRect(
+            size.width, size.height, aspect
+        )
+        val scrim = androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.45f)
+        drawRect(scrim, topLeft = androidx.compose.ui.geometry.Offset(0f, 0f),
+            size = androidx.compose.ui.geometry.Size(hole.left, size.height))
+        drawRect(scrim, topLeft = androidx.compose.ui.geometry.Offset(hole.right, 0f),
+            size = androidx.compose.ui.geometry.Size(size.width - hole.right, size.height))
+        drawRect(scrim, topLeft = androidx.compose.ui.geometry.Offset(hole.left, 0f),
+            size = androidx.compose.ui.geometry.Size(hole.width, hole.top))
+        drawRect(scrim, topLeft = androidx.compose.ui.geometry.Offset(hole.left, hole.bottom),
+            size = androidx.compose.ui.geometry.Size(hole.width, size.height - hole.bottom))
+        drawRoundRect(
+            color = androidx.compose.ui.graphics.Color.White,
+            topLeft = androidx.compose.ui.geometry.Offset(hole.left, hole.top),
+            size = androidx.compose.ui.geometry.Size(hole.width, hole.height),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(16f),
+            style = Stroke(width = 4f)
+        )
     }
 }
 

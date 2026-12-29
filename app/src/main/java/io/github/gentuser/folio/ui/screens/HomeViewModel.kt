@@ -35,7 +35,9 @@ data class HomeUiState(
     val workspaces: List<String> = WorkspaceUtils.DEFAULT_WORKSPACES,
     val sortOrder: DocumentSortOrder = DocumentSortOrder.RECENT,
     val isExporting: Boolean = false,
-    val statusMessage: String? = null
+    val statusMessage: String? = null,
+    /** Id dei documenti selezionati in modalita' selezione multipla. */
+    val selectedIds: Set<Long> = emptySet()
 )
 
 class HomeViewModel(
@@ -60,6 +62,7 @@ class HomeViewModel(
     private val sortFlow = MutableStateFlow(DocumentSortOrder.RECENT)
     private val exportingFlow = MutableStateFlow(false)
     private val statusFlow = MutableStateFlow<String?>(null)
+    private val selectionFlow = MutableStateFlow<Set<Long>>(emptySet())
     private val allDocuments = repository.observeAllDocuments()
     // Fonte di verita': tabella `workspaces` (sincronizzata con Impostazioni).
     private val workspacesFlow = repository.observeWorkspaces()
@@ -83,7 +86,7 @@ class HomeViewModel(
     @Suppress("UNCHECKED_CAST")
     val uiState: StateFlow<HomeUiState> = combine(
         allDocuments, queryFlow, folderFlow, sortFlow, exportingFlow, statusFlow,
-        workspacesFlow
+        workspacesFlow, selectionFlow
     ) { args ->
         val documents = args[0] as List<DocumentEntity>
         val query = args[1] as String
@@ -92,6 +95,7 @@ class HomeViewModel(
         val exporting = args[4] as Boolean
         val status = args[5] as String?
         val dbWorkspaces = args[6] as List<String>
+        val selected = args[7] as Set<Long>
         val filtered = documents
             .filter { folder == FOLDER_ALL || it.folder == folder || it.workspace == folder }
             .filter {
@@ -108,7 +112,10 @@ class HomeViewModel(
             workspaces = WorkspaceUtils.allWorkspaces(dbWorkspaces),
             sortOrder = sortOrder,
             isExporting = exporting,
-            statusMessage = status
+            statusMessage = status,
+            // Pruna la selezione dagli id che non esistono piu' (es. dopo
+            // un'eliminazione), cosi' il contatore resta sempre coerente.
+            selectedIds = selected.intersect(documents.map { it.id }.toSet())
         )
     }.stateIn(
         scope = viewModelScope,
@@ -145,6 +152,47 @@ class HomeViewModel(
         viewModelScope.launch {
             runCatching { repository.renameDocument(id, title) }
                 .onFailure { statusFlow.value = "Rinomina non riuscita" }
+        }
+    }
+
+    fun toggleSelection(id: Long) {
+        selectionFlow.value = if (id in selectionFlow.value) {
+            selectionFlow.value - id
+        } else {
+            selectionFlow.value + id
+        }
+    }
+
+    fun selectAll(ids: List<Long>) {
+        selectionFlow.value = ids.toSet()
+    }
+
+    fun clearSelection() {
+        selectionFlow.value = emptySet()
+    }
+
+    /**
+     * Elimina in blocco i documenti selezionati (file + PDF + righe,
+     * via [DocumentRepository.deleteDocumentWithPages] su Dispatchers.IO)
+     * e svuota la selezione. Richiede la conferma esplicita in UI.
+     */
+    fun deleteSelected() {
+        val ids = selectionFlow.value.toList()
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            var failed = 0
+            withContext(Dispatchers.IO) {
+                ids.forEach { id ->
+                    runCatching { repository.deleteDocumentWithPages(id) }
+                        .onFailure { failed++ }
+                }
+            }
+            clearSelection()
+            statusFlow.value = if (failed == 0) {
+                "${ids.size} ${if (ids.size == 1) "documento eliminato" else "documenti eliminati"}"
+            } else {
+                "Eliminazione parziale: $failed documenti non eliminati"
+            }
         }
     }
 

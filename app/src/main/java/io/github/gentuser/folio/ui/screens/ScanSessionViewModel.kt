@@ -3,6 +3,8 @@ package io.github.gentuser.folio.ui.screens
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import io.github.gentuser.folio.data.model.DocumentOrientation
+import io.github.gentuser.folio.data.model.IdDocumentType
+import io.github.gentuser.folio.data.model.ScanGeometry
 import io.github.gentuser.folio.data.model.PageFilter
 import io.github.gentuser.folio.data.model.PageFormat
 import io.github.gentuser.folio.data.model.ScanCorner
@@ -65,12 +67,78 @@ class ScanSessionViewModel : ViewModel() {
         if (size.first > 0 && size.second > 0) _lastPreviewSize.value = size
     }
 
+    /**
+     * Rettangolo guida ID (fronte/retro) in coordinate della PreviewView,
+     * registrato da CameraScreen: permette all'editor di partire con i
+     * vertici esattamente sulla cornice tessera vista durante lo scatto.
+     */
+    private val _lastIdGuideRect = MutableStateFlow<ScanGeometry.ContentRect?>(null)
+    val lastIdGuideRect: StateFlow<ScanGeometry.ContentRect?> = _lastIdGuideRect.asStateFlow()
+
+    fun setLastIdGuideRect(rect: ScanGeometry.ContentRect?) {
+        _lastIdGuideRect.value = rect
+    }
+
+    /**
+     * True quando la sorgente appena catturata e' il foglio A4 gia'
+     * composto da [io.github.gentuser.folio.domain.DocumentComposer]:
+     * l'editor deve aprire con formato A4 Vert. e ritaglio a tutto
+     * foglio (0f..1f), senza toccare le maniglie. Consumato (azzerato)
+     * da CropEnhanceViewModel al caricamento.
+     */
+    private val _lastComposedA4 = MutableStateFlow(false)
+    val lastComposedA4: StateFlow<Boolean> = _lastComposedA4.asStateFlow()
+
+    fun setLastComposedA4(value: Boolean) {
+        _lastComposedA4.value = value
+    }
+
     fun addPage(page: ScannedPage) {
         _pendingPages.update { it + page }
     }
 
     fun clearPendingPages() {
         _pendingPages.value = emptyList()
+    }
+
+    // --- Modalita' "Carte di identita'" (fronte -> retro su A4) ---
+
+    /** Tipo di tessera scelto (null = modalita' documento normale). */
+    private val _idCardType = MutableStateFlow<IdDocumentType?>(null)
+    val idCardType: StateFlow<IdDocumentType?> = _idCardType.asStateFlow()
+
+    /**
+     * Slot foto grezze (file catturati, non ancora processati) della
+     * modalita' fronte/retro: restano in CameraScreen finche' l'utente
+     * preme "Genera immagine finale". Null = slot vuoto.
+     */
+    private val _idCardFrontFile = MutableStateFlow<java.io.File?>(null)
+    val idCardFrontFile: StateFlow<java.io.File?> = _idCardFrontFile.asStateFlow()
+
+    private val _idCardBackFile = MutableStateFlow<java.io.File?>(null)
+    val idCardBackFile: StateFlow<java.io.File?> = _idCardBackFile.asStateFlow()
+
+    fun setIdCardType(type: IdDocumentType?) {
+        _idCardType.value = type
+        if (type == null) clearIdCardSlots()
+    }
+
+    fun setIdCardFrontFile(file: java.io.File?) {
+        _idCardFrontFile.value = file
+    }
+
+    fun setIdCardBackFile(file: java.io.File?) {
+        _idCardBackFile.value = file
+    }
+
+    fun clearIdCardSlots() {
+        _idCardFrontFile.value = null
+        _idCardBackFile.value = null
+    }
+
+    fun clearIdCard() {
+        _idCardType.value = null
+        clearIdCardSlots()
     }
 
     companion object {
