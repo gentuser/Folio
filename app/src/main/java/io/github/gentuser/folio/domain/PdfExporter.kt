@@ -30,9 +30,11 @@ import kotlin.math.min
  * Lettera 612x792, ecc.) e il proprio orientamento: un documento puo'
  * quindi contenere A4 verticale e A4 orizzontale mescolati.
  *
- * La compressione JPEG e' applicata ricomprimendo l'immagine in memoria a
- * [PdfQuality.jpegQuality] e rimaxDimension, prima di disegnarla: il peso
- * finale e' controllato senza perdere la fedelta' geometrica della pagina.
+ * Ogni pagina viene ridimensionata al lato lungo massimo di
+ * [PdfQuality] e ricompressa JPEG a [PdfQuality.jpegQuality] in memoria
+ * (poi ri-decodificata) prima di `canvas.drawBitmap`: cosi' il peso del
+ * PDF e' controllato dalla qualita' scelta, senza incorporare pixel
+ * grezzi non compressi.
  */
 object PdfExporter {
 
@@ -210,21 +212,9 @@ object PdfExporter {
         }
     }
 
-    /** Decodifica un file processato campionata e ricompressa JPEG come [decodePageBitmap]. */
-    private fun decodeExportBitmap(file: File, quality: PdfQuality): Bitmap? {
-        if (!file.exists()) return null
-        val maxDim = quality.maxDimension ?: ImageProcessor.FULL_RES_MAX_DIMENSION
-        val decoded = ImageProcessor.decodeSampledBitmapFromFile(file, maxDim) ?: return null
-        return try {
-            val bytes = ByteArrayOutputStream().use { out ->
-                check(decoded.compress(Bitmap.CompressFormat.JPEG, quality.jpegQuality, out))
-                out.toByteArray()
-            }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: decoded
-        } catch (e: Exception) {
-            decoded
-        }
-    }
+    /** Decodifica un file processato campionata e ricompressa JPEG. */
+    private fun decodeExportBitmap(file: File, quality: PdfQuality): Bitmap? =
+        if (!file.exists()) null else decodeAndCompress(file, quality)
 
     /**
      * Legge la pagina processata (fallback: originale), la decodifica
@@ -238,16 +228,28 @@ object PdfExporter {
         }
         val source = listOf(page.processedPath, page.originalPath)
             .map(resolve).firstOrNull { it.exists() } ?: return null
-        val maxDim = quality.maxDimension ?: ImageProcessor.FULL_RES_MAX_DIMENSION
-        val decoded = ImageProcessor.decodeSampledBitmapFromFile(source, maxDim) ?: return null
+        return decodeAndCompress(source, quality)
+    }
+
+    /**
+     * Decodifica entro [PdfQuality.maxDimension], garantisce il lato lungo
+     * massimo anche dopo la rotazione EXIF, ricomprime in JPEG e ri-decodifica
+     * i byte: la bitmap passata a `canvas.drawBitmap` e' gia' JPEG-compressa.
+     */
+    private fun decodeAndCompress(file: File, quality: PdfQuality): Bitmap? {
+        val decoded = ImageProcessor.decodeSampledBitmapFromFile(file, quality.maxDimension)
+            ?: return null
+        val capped = ImageProcessor.downscaleBitmap(decoded, quality.maxDimension)
         return try {
             val bytes = ByteArrayOutputStream().use { out ->
-                check(decoded.compress(Bitmap.CompressFormat.JPEG, quality.jpegQuality, out))
+                check(capped.compress(Bitmap.CompressFormat.JPEG, quality.jpegQuality, out))
                 out.toByteArray()
             }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: decoded
+            val recompressed = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            if (recompressed != null && recompressed !== capped) capped.recycle()
+            recompressed ?: capped
         } catch (e: Exception) {
-            decoded
+            capped
         }
     }
 

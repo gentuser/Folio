@@ -2,11 +2,19 @@ package io.github.gentuser.folio
 
 import io.github.gentuser.folio.data.model.DocumentOrientation
 import io.github.gentuser.folio.data.model.PageFormat
+import io.github.gentuser.folio.data.model.PdfQuality
 import io.github.gentuser.folio.domain.PdfExporter
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class PdfExporterTest {
+
+    @Test
+    fun `quality profiles cap long side and JPEG quality`() {
+        assertEquals(55 to 1200, PdfQuality.LIGHT.jpegQuality to PdfQuality.LIGHT.maxDimension)
+        assertEquals(75 to 1800, PdfQuality.MEDIUM.jpegQuality to PdfQuality.MEDIUM.maxDimension)
+        assertEquals(90 to 2600, PdfQuality.ORIGINAL.jpegQuality to PdfQuality.ORIGINAL.maxDimension)
+    }
 
     @Test
     fun `A4 portrait page is 595x842 points`() {

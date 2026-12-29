@@ -36,11 +36,17 @@ enum class PageFilter(val label: String) {
     SHARPEN("Nitidezza")
 }
 
-/** Livelli di compressione JPEG per l'export PDF. */
-enum class PdfQuality(val label: String, val jpegQuality: Int, val maxDimension: Int?) {
-    LIGHT("Bassa", 60, 1400),
-    MEDIUM("Media", 85, 2000),
-    ORIGINAL("Alta", 100, null)
+/**
+ * Livelli di compressione JPEG per l'export PDF: lato lungo massimo in
+ * pixel e qualita' JPEG. Tenuti bassi di proposito: `PdfDocument` non
+ * comprime in modo affidabile, quindi il peso finale dipende da queste
+ * due sole scelte (Bassa ~150-250 KB/pagina, Media ~350-600 KB, Alta
+ * ~1-1.5 MB a pagina).
+ */
+enum class PdfQuality(val label: String, val jpegQuality: Int, val maxDimension: Int) {
+    LIGHT("Bassa", 55, 1200),
+    MEDIUM("Media", 75, 1800),
+    ORIGINAL("Alta", 90, 2600)
 }
 
 /**

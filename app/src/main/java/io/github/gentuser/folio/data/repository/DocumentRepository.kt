@@ -527,9 +527,12 @@ class DocumentRepository(
         val pages = dao.getPages(documentId)
         val firstPage = if (thumbnailPath != null) thumbnailPath else
             pages.firstOrNull()?.processedPath
-        // Dimensione totale: file unici delle pagine + PDF esportato, se esiste.
+        // Dimensione totale: SOLO i file processati (processedPath) + PDF
+        // esportato, se esiste. Esclude deliberatamente originalPath: la
+        // foto grezza da 3-4 MB non deve gonfiare la card ne' l'ordinamento
+        // "Grandezza", che deve riflettere cio' che l'utente ha prodotto.
         var totalSize = pages
-            .flatMap { listOf(it.processedPath, it.originalPath) }
+            .map { it.processedPath }
             .toSet()
             .sumOf { resolveStoredPath(it).length() }
         val exportedPdf = runCatching { exportFile(document.title) }.getOrNull()
