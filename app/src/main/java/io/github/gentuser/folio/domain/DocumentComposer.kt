@@ -101,6 +101,117 @@ object DocumentComposer {
         return result
     }
 
+    /** Rettangolo di una cella della griglia di aggregazione (coordinate nel foglio). */
+    data class UpCell(val left: Int, val top: Int, val width: Int, val height: Int)
+
+    /**
+     * Layout geometrico puro (testabile su JVM) della griglia
+     * [columns] x [rows] sul foglio [sheetWidthPx] x [sheetHeightPx]:
+     * margine esterno [marginPx] e spazio [gapPx] tra le celle, celle
+     * uguali, in ordine riga-per-riga (alto-sinistra -> basso-destra).
+     */
+    fun upLayout(
+        sheetWidthPx: Int,
+        sheetHeightPx: Int,
+        columns: Int,
+        rows: Int,
+        marginPx: Int = 48,
+        gapPx: Int = 24
+    ): List<UpCell> {
+        val cols = columns.coerceAtLeast(1)
+        val rws = rows.coerceAtLeast(1)
+        val availW = (sheetWidthPx - marginPx * 2 - gapPx * (cols - 1)).coerceAtLeast(cols)
+        val availH = (sheetHeightPx - marginPx * 2 - gapPx * (rws - 1)).coerceAtLeast(rws)
+        val cellW = availW / cols
+        val cellH = availH / rws
+        return List(rws * cols) { index ->
+            val row = index / cols
+            val col = index % cols
+            UpCell(
+                left = marginPx + col * (cellW + gapPx),
+                top = marginPx + row * (cellH + gapPx),
+                width = cellW,
+                height = cellH
+            )
+        }
+    }
+
+    /**
+     * Orientamento del foglio per un gruppo di pagine date come
+     * (larghezza, altezza) in pixel: orizzontale solo se le pagine
+     * orizzontali sono in stretta maggioranza; in caso di parita' decide
+     * la prima pagina del gruppo. Gruppo vuoto -> verticale.
+     */
+    fun sheetLandscapeFor(dimensions: List<Pair<Int, Int>>): Boolean {
+        if (dimensions.isEmpty()) return false
+        val landscape = dimensions.count { (w, h) -> w > h }
+        val portrait = dimensions.count { (w, h) -> h > w }
+        return when {
+            landscape > portrait -> true
+            portrait > landscape -> false
+            else -> dimensions.first().first > dimensions.first().second
+        }
+    }
+
+    /**
+     * Disposizione (colonne, righe) per [perSheet] pagine su un foglio
+     * dall'orientamento [landscape]: 2-up verticale = 1 x 2 (impilate),
+     * 2-up orizzontale = 2 x 1 (fianco a fianco), 4-up = 2 x 2 in entrambi
+     * i casi.
+     */
+    fun aggregateLayout(perSheet: Int, landscape: Boolean): Pair<Int, Int> = when {
+        perSheet <= 2 && landscape -> 2 to 1
+        perSheet <= 2 -> 1 to 2
+        else -> 2 to 2
+    }
+
+    /**
+     * Aggrega [bitmaps] su un singolo foglio A4: [columns] x [rows] celle
+     * (2-up verticale = 1 colonna x 2 righe, 2-up orizzontale = 2 colonne
+     * x 1 riga, 4-up = 2 x 2), ciascuna pagina scalata in scala reale
+     * (mai stirata) e centrata nella sua cella, su sfondo bianco con
+     * sottile cornice grigia. Le bitmap di ingresso restano di proprieta'
+     * del chiamante (non vengono riciclate). Se ci sono meno bitmap delle
+     * celle, le celle restanti restano vuote.
+     */
+    fun composePagesUpA4(
+        bitmaps: List<Bitmap>,
+        columns: Int,
+        rows: Int,
+        landscape: Boolean = false
+    ): Bitmap {
+        val sheetWidth = if (landscape) A4_HEIGHT_PX else A4_WIDTH_PX
+        val sheetHeight = if (landscape) A4_WIDTH_PX else A4_HEIGHT_PX
+        val cells = upLayout(sheetWidth, sheetHeight, columns, rows)
+        val result = Bitmap.createBitmap(sheetWidth, sheetHeight, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(result)
+        canvas.drawColor(Color.WHITE)
+        val paint = Paint().apply { isFilterBitmap = true }
+        val border = Paint().apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1f
+            color = Color.GRAY
+        }
+        bitmaps.take(cells.size).forEachIndexed { index, src ->
+            val cell = cells[index]
+            val scale = min(
+                cell.width.toFloat() / src.width,
+                cell.height.toFloat() / src.height
+            )
+            val drawW = (src.width * scale).roundToInt().coerceAtLeast(1)
+            val drawH = (src.height * scale).roundToInt().coerceAtLeast(1)
+            val rect = Rect(
+                cell.left + (cell.width - drawW) / 2,
+                cell.top + (cell.height - drawH) / 2,
+                cell.left + (cell.width - drawW) / 2 + drawW,
+                cell.top + (cell.height - drawH) / 2 + drawH
+            )
+            canvas.drawBitmap(src, null, rect, paint)
+            canvas.drawRect(rect, border)
+        }
+        return result
+    }
+
     private fun drawCard(canvas: Canvas, src: Bitmap, layout: FrontBackLayout, top: Int) {
         val scale = min(
             layout.cardWidthPx.toFloat() / src.width,

@@ -36,9 +36,14 @@ class WorkspaceUtilsTest {
     }
 
     @Test
-    fun `PdfQuality labels are Bassa Media Alta in ascending order`() {
-        assertEquals(listOf("Bassa", "Media", "Alta"), PdfQuality.values().map { it.label })
-        assertTrue(PdfQuality.LIGHT.jpegQuality < PdfQuality.MEDIUM.jpegQuality)
-        assertTrue(PdfQuality.MEDIUM.jpegQuality < PdfQuality.ORIGINAL.jpegQuality)
+    fun `PdfQuality labels are five Italian levels in ascending order`() {
+        assertEquals(
+            listOf("Bassa", "Medio-bassa", "Media", "Medio-alta", "Alta"),
+            PdfQuality.values().map { it.label }
+        )
+        assertTrue(PdfQuality.LOW.jpegQuality < PdfQuality.MEDIUM_LOW.jpegQuality)
+        assertTrue(PdfQuality.MEDIUM_LOW.jpegQuality < PdfQuality.MEDIUM.jpegQuality)
+        assertTrue(PdfQuality.MEDIUM.jpegQuality < PdfQuality.MEDIUM_HIGH.jpegQuality)
+        assertTrue(PdfQuality.MEDIUM_HIGH.jpegQuality < PdfQuality.HIGH.jpegQuality)
     }
 }

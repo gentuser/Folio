@@ -11,9 +11,8 @@ import java.util.Locale
  */
 object WorkspaceNameValidator {
 
-    const val ERR_DUPLICATE = "Esiste già un'area di lavoro con questo nome."
-    const val ERR_INVALID = "Nome non ammesso. Usa solo lettere, numeri, spazi, '-' o '_'."
-    const val ERR_FOLDER_COLLISION = "Esiste già una cartella equivalente per questo nome."
+    /** Motivo di rifiuto: la UI lo mappa su una stringa localizzata. */
+    enum class ErrorReason { INVALID, DUPLICATE, FOLDER_COLLISION }
 
     /** Area esistente, per i controlli duplicati / collisione cartella. */
     data class ExistingWorkspace(
@@ -24,7 +23,7 @@ object WorkspaceNameValidator {
 
     sealed interface ValidationResult {
         data class Valid(val displayName: String, val folderName: String) : ValidationResult
-        data class Invalid(val error: String) : ValidationResult
+        data class Invalid(val reason: ErrorReason) : ValidationResult
     }
 
     private fun isAllowed(c: Char): Boolean =
@@ -49,17 +48,17 @@ object WorkspaceNameValidator {
     fun validate(raw: String, existing: Collection<ExistingWorkspace>): ValidationResult {
         val displayName = raw.trim()
         if (displayName.isEmpty() || displayName.any { !isAllowed(it) }) {
-            return ValidationResult.Invalid(ERR_INVALID)
+            return ValidationResult.Invalid(ErrorReason.INVALID)
         }
         if (existing.any { it.displayName.trim().equals(displayName, ignoreCase = true) }) {
-            return ValidationResult.Invalid(ERR_DUPLICATE)
+            return ValidationResult.Invalid(ErrorReason.DUPLICATE)
         }
         val folderName = folderNameFor(displayName)
         if (folderName.isBlank() || folderName.all { it == '_' || it == '-' }) {
-            return ValidationResult.Invalid(ERR_INVALID)
+            return ValidationResult.Invalid(ErrorReason.INVALID)
         }
         if (existing.any { it.folderName.equals(folderName, ignoreCase = true) }) {
-            return ValidationResult.Invalid(ERR_FOLDER_COLLISION)
+            return ValidationResult.Invalid(ErrorReason.FOLDER_COLLISION)
         }
         return ValidationResult.Valid(displayName, folderName)
     }

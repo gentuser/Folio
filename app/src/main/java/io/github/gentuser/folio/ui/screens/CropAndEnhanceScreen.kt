@@ -10,6 +10,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
@@ -36,6 +37,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material3.AlertDialog
 import androidx.activity.compose.BackHandler
@@ -81,7 +84,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
@@ -95,6 +100,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.gentuser.folio.R
 import io.github.gentuser.folio.data.model.PageFilter
+import io.github.gentuser.folio.ui.components.PdfQualitySlider
+import io.github.gentuser.folio.ui.components.labelRes
+import io.github.gentuser.folio.ui.components.pluralStringResource
 import io.github.gentuser.folio.data.model.PageFormat
 import io.github.gentuser.folio.data.model.PdfQuality
 import io.github.gentuser.folio.data.model.ScanCorner
@@ -113,6 +121,10 @@ fun CropAndEnhanceScreen(
     onSaveAndAddAnother: (Long) -> Unit,
     viewModel: CropEnhanceViewModel,
     scanSessionViewModel: ScanSessionViewModel,
+    /** Modalita' firma: UI semplificata (ritaglio + filtri essenziali + Salva firma). */
+    isSignatureMode: Boolean = false,
+    /** Modalita' firma: uscita diretta a Impostazioni (salva o annulla). */
+    onSignatureDone: () -> Unit = {},
     // Torna alla Home: solo su "Finito" esplicito o tasto Indietro
     // dopo un salvataggio completato (mai in automatico).
     onFinished: () -> Unit = {}
@@ -121,19 +133,34 @@ fun CropAndEnhanceScreen(
     val workspaces by viewModel.workspaces.collectAsState()
     val pendingPages by scanSessionViewModel.pendingPages.collectAsState()
     var showSaveDialog by remember { mutableStateOf(false) }
+    var showTextDialog by remember { mutableStateOf(false) }
+    var textDraft by remember { mutableStateOf("") }
+    var textColorDraft by remember { mutableStateOf(android.graphics.Color.BLACK) }
     var saved by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     // Dopo un salvataggio completato, Indietro va subito alla Home
     // invece di ricadere nelle schermate di scatto/ritaglio passate.
     // Prima del salvataggio resta il comportamento standard (popBackStack).
-    BackHandler(enabled = saved) { onFinished() }
+    // In modalita' firma Indietro = Annulla: scarta lo scatto e torna
+    // direttamente a Impostazioni.
+    // In "Modifica pagina" Indietro torna sempre al viewer (popBackStack
+    // standard), anche dopo il salvataggio: niente salto alla Home.
+    BackHandler(enabled = isSignatureMode || (saved && !viewModel.isEditingExistingPage)) {
+        if (isSignatureMode) {
+            viewModel.cancelSignature()
+            onSignatureDone()
+        } else {
+            onFinished()
+        }
+    }
+    val eventContext = LocalContext.current
 
     LaunchedEffect(viewModel) {
         viewModel.events.collect { event ->
             when (event) {
                 is CropEvent.PageAdded -> {
-                    snackbarHostState.showSnackbar("Pagina ${event.count} aggiunta")
+                    snackbarHostState.showSnackbar(eventContext.getString(R.string.page_added, event.count))
                     onSaveAndAddAnother(documentId)
                 }
                 is CropEvent.PdfSaved -> {
@@ -146,12 +173,26 @@ fun CropAndEnhanceScreen(
                     if (event.addAnotherPage) {
                         onSaveAndAddAnother(event.documentId)
                     } else {
-                        snackbarHostState.showSnackbar("Documento salvato")
+                        snackbarHostState.showSnackbar(eventContext.getString(R.string.document_saved))
                         saved = true
                     }
                 }
                 is CropEvent.SheetNotDetected -> {
-                    snackbarHostState.showSnackbar("Bordi automatici non chiari, rifinisci manualmente")
+                    snackbarHostState.showSnackbar(eventContext.getString(R.string.sheet_not_detected))
+                }
+                is CropEvent.SignatureMissing -> {
+                    snackbarHostState.showSnackbar(eventContext.getString(R.string.signature_missing))
+                }
+                is CropEvent.SignatureSaved -> {
+                    // Firma sovrascritta in signature.png: si torna a
+                    // Impostazioni, che mostra la conferma.
+                    onSignatureDone()
+                }
+                is CropEvent.OcrCopied -> {
+                    snackbarHostState.showSnackbar(eventContext.getString(R.string.ocr_copied))
+                }
+                is CropEvent.OcrNoText -> {
+                    snackbarHostState.showSnackbar(eventContext.getString(R.string.ocr_no_text))
                 }
             }
         }
@@ -161,15 +202,31 @@ fun CropAndEnhanceScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("Ritaglio e filtri") },
+                title = {
+                    Text(
+                        stringResource(
+                            if (isSignatureMode) R.string.edit_signature
+                            else R.string.crop_and_filters
+                        )
+                    )
+                },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Indietro")
+                    IconButton(
+                        onClick = {
+                            if (isSignatureMode) {
+                                viewModel.cancelSignature()
+                                onSignatureDone()
+                            } else {
+                                onBack()
+                            }
+                        }
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
                     }
                 },
                 actions = {
-                    if (saved) {
-                        Button(onClick = onFinished) { Text("Finito") }
+                    if (saved && !isSignatureMode && !viewModel.isEditingExistingPage) {
+                        Button(onClick = onFinished) { Text(stringResource(R.string.finished)) }
                     }
                 }
             )
@@ -206,7 +263,24 @@ fun CropAndEnhanceScreen(
                     bitmap = uiState.previewBitmap ?: uiState.sourceBitmap,
                     corners = uiState.corners,
                     showHandles = true,
+                    checkerboard = isSignatureMode,
                     onCornersChanged = viewModel::onCornersChanged,
+                    modifier = Modifier.fillMaxSize().padding(16.dp)
+                )
+                // Firma/testo: overlay modificabili sopra l'anteprima,
+                // in coordinate della pagina warpata (proiettate sul quad).
+                // In modalita' firma non hanno senso: si sta editando la
+                // firma stessa.
+                if (!isSignatureMode) PageOverlays(
+                    bitmap = uiState.previewBitmap ?: uiState.sourceBitmap,
+                    corners = uiState.corners,
+                    signatureBitmap = uiState.signatureBitmap,
+                    signatureOverlay = uiState.signatureOverlay,
+                    signatureEditing = uiState.signatureEditing,
+                    textOverlay = uiState.textOverlay,
+                    textEditing = uiState.textEditing,
+                    onSignatureTransform = viewModel::updateSignatureTransform,
+                    onTextTransform = viewModel::updateTextTransform,
                     modifier = Modifier.fillMaxSize().padding(16.dp)
                 )
             }
@@ -222,7 +296,7 @@ fun CropAndEnhanceScreen(
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp)
             ) {
-                Text("Filtro", style = MaterialTheme.typography.labelLarge)
+                Text(stringResource(R.string.filter), style = MaterialTheme.typography.labelLarge)
                 Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier
@@ -230,11 +304,22 @@ fun CropAndEnhanceScreen(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    PageFilter.values().forEach { filter ->
+                    // Modalita' firma: solo i filtri essenziali per rendere
+                    // il tratto nitido prima della rimozione dello sfondo.
+                    val filters = if (isSignatureMode) {
+                        listOf(
+                            PageFilter.ORIGINAL,
+                            PageFilter.BLACK_AND_WHITE,
+                            PageFilter.GRAYSCALE
+                        )
+                    } else {
+                        PageFilter.values().toList()
+                    }
+                    filters.forEach { filter ->
                         FilterChip(
                             selected = uiState.filter == filter,
                             onClick = { viewModel.onFilterChanged(filter) },
-                            label = { Text(filter.label) }
+                            label = { Text(stringResource(filter.labelRes())) }
                         )
                     }
                 }
@@ -243,57 +328,221 @@ fun CropAndEnhanceScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Button(
-                        onClick = { viewModel.adjustProportions() },
+                    if (!isSignatureMode) {
+                        Button(
+                            onClick = { viewModel.adjustProportions() },
+                            enabled = !uiState.isDetecting && !uiState.isSaving && uiState.sourceBitmap != null,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            if (uiState.isDetecting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp), strokeWidth = 2.dp,
+                                    color = Color.White
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Outlined.DocumentScanner,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text(stringResource(R.string.detect_sheet))
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.resetCorners() },
                         enabled = !uiState.isDetecting && !uiState.isSaving && uiState.sourceBitmap != null,
-                        modifier = Modifier.weight(1f)
+                        modifier = if (isSignatureMode) Modifier.weight(1f) else Modifier
+                    ) { Text(stringResource(R.string.reset)) }
+                }
+                if (!isSignatureMode) {
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedButton(
+                        onClick = { viewModel.copyRecognizedText() },
+                        enabled = !uiState.isOcrRunning && !uiState.isSaving && uiState.sourceBitmap != null,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        if (uiState.isDetecting) {
+                        if (uiState.isOcrRunning) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp), strokeWidth = 2.dp,
-                                color = Color.White
+                                modifier = Modifier.size(18.dp), strokeWidth = 2.dp
                             )
                         } else {
                             Icon(
-                                Icons.Outlined.DocumentScanner,
+                                Icons.Outlined.ContentCopy,
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.width(6.dp))
                         }
-                        Text("Rileva foglio")
+                        Text(stringResource(R.string.copy_text_ocr))
                     }
-                    OutlinedButton(
-                        onClick = { viewModel.resetCorners() },
-                        enabled = !uiState.isDetecting && !uiState.isSaving && uiState.sourceBitmap != null
-                    ) { Text("Ripristina") }
-                }
-                Spacer(Modifier.height(12.dp))
-                Text("Formato", style = MaterialTheme.typography.labelLarge)
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    PageFormat.values().forEach { format ->
-                        FilterChip(
-                            selected = uiState.format == format,
-                            onClick = { viewModel.onFormatChanged(format) },
-                            label = { Text(format.label) }
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Switch(
+                            checked = uiState.watermarkEnabled,
+                            onCheckedChange = viewModel::onWatermarkEnabledChanged
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.watermark), style = MaterialTheme.typography.labelLarge)
+                    }
+                    if (uiState.watermarkEnabled) {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = uiState.watermarkText.ifBlank {
+                                io.github.gentuser.folio.domain.WatermarkRenderer.defaultText(
+                                    java.time.LocalDate.now()
+                                        .format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+                                )
+                            },
+                            onValueChange = viewModel::onWatermarkTextChanged,
+                            label = { Text(stringResource(R.string.watermark_text)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
+                if (isSignatureMode) {
+                    // Regolazioni rapidi firma: anteprima in tempo reale
+                    // (filtro + regolazioni sulla sorgente preview), poi
+                    // applicati alla bitmap finale al salvataggio.
+                    Spacer(Modifier.height(12.dp))
+                    AdjustmentSlider(
+                        label = stringResource(R.string.brightness),
+                        value = uiState.brightness,
+                        range = -100f..100f,
+                        onValueChange = viewModel::onBrightnessChanged
+                    )
+                    AdjustmentSlider(
+                        label = stringResource(R.string.contrast),
+                        value = uiState.contrast,
+                        range = 0.5f..2.5f,
+                        onValueChange = viewModel::onContrastChanged
+                    )
+                    AdjustmentSlider(
+                        label = stringResource(R.string.transparency_threshold),
+                        value = uiState.signatureThreshold,
+                        range = 0f..255f,
+                        onValueChange = viewModel::onSignatureThresholdChanged
+                    )
+                    AdjustmentSlider(
+                        label = stringResource(R.string.stroke_smoothing),
+                        value = uiState.signatureSharpness,
+                        range = 0f..100f,
+                        onValueChange = viewModel::onSignatureSharpnessChanged
+                    )
+                }
+                if (!isSignatureMode) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(stringResource(R.string.format), style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        PageFormat.values().forEach { format ->
+                            FilterChip(
+                                selected = uiState.format == format,
+                                onClick = { viewModel.onFormatChanged(format) },
+                                label = { Text(stringResource(format.labelRes())) }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    // Effetto esplicito della scelta sul PDF finale: il warp
+                    // a piena risoluzione e la pagina PdfExporter usano lo
+                    // stesso formato e i vertici adattati all'aspetto.
+                    Text(
+                        formatEffectLabel(uiState.format),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                if (!isSignatureMode) {
+                // Firma e testo: un solo blocco di testo per pagina; in
+                // modifica il pulsante diventa "Conferma" (+ cestino).
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            when {
+                                uiState.signatureEditing -> viewModel.confirmSignature()
+                                uiState.signatureOverlay != null -> viewModel.startSignatureEditing()
+                                else -> viewModel.addSignature()
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            stringResource(
+                                when {
+                                    uiState.signatureEditing -> R.string.confirm_signature
+                                    uiState.signatureOverlay != null -> R.string.edit_signature
+                                    else -> R.string.add_signature
+                                }
+                            ),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    if (uiState.signatureEditing) {
+                        IconButton(onClick = viewModel::removeSignature) {
+                            Icon(Icons.Outlined.Delete, contentDescription = stringResource(R.string.delete_signature))
+                        }
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
-                // Effetto esplicito della scelta sul PDF finale: il warp
-                // a piena risoluzione e la pagina PdfExporter usano lo
-                // stesso formato e i vertici adattati all'aspetto.
-                Text(
-                    formatEffectLabel(uiState.format),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            when {
+                                uiState.textEditing -> viewModel.confirmText()
+                                uiState.textOverlay != null -> {
+                                    val existing = uiState.textOverlay!!
+                                    textDraft = existing.text
+                                    textColorDraft = existing.color
+                                    showTextDialog = true
+                                }
+                                else -> {
+                                    textDraft = ""
+                                    textColorDraft = android.graphics.Color.BLACK
+                                    showTextDialog = true
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            stringResource(
+                                when {
+                                    uiState.textEditing -> R.string.confirm_text
+                                    uiState.textOverlay != null -> R.string.edit_text
+                                    else -> R.string.add_text
+                                }
+                            ),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    if (uiState.textEditing) {
+                        IconButton(onClick = viewModel::removeText) {
+                            Icon(Icons.Outlined.Delete, contentDescription = stringResource(R.string.delete_text))
+                        }
+                    }
+                }
                 Spacer(Modifier.height(12.dp))
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Column(Modifier.padding(12.dp)) {
@@ -302,30 +551,30 @@ fun CropAndEnhanceScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                "Applica a tutte le pagine",
+                                stringResource(R.string.apply_to_all_pages),
                                 style = MaterialTheme.typography.labelLarge,
                                 modifier = Modifier.weight(1f)
                             )
                             Switch(
                                 checked = uiState.applyToAll,
-                                enabled = documentId != -1L,
+                                enabled = documentId != -1L && !viewModel.isEditingExistingPage,
                                 onCheckedChange = viewModel::onApplyToAllChanged
                             )
                         }
                         AdjustmentSlider(
-                            label = "Luminosit\u00e0",
+                            label = stringResource(R.string.brightness),
                             value = uiState.brightness,
                             range = -100f..100f,
                             onValueChange = viewModel::onBrightnessChanged
                         )
                         AdjustmentSlider(
-                            label = "Contrasto",
+                            label = stringResource(R.string.contrast),
                             value = uiState.contrast,
                             range = 0.5f..2.0f,
                             onValueChange = viewModel::onContrastChanged
                         )
                         AdjustmentSlider(
-                            label = "Esposizione / Ombre",
+                            label = stringResource(R.string.exposure),
                             value = uiState.exposure,
                             range = -100f..100f,
                             onValueChange = viewModel::onExposureChanged
@@ -333,51 +582,102 @@ fun CropAndEnhanceScreen(
                         OutlinedButton(
                             onClick = viewModel::resetAdjustments,
                             modifier = Modifier.align(Alignment.End)
-                        ) { Text("Ripristina") }
+                        ) { Text(stringResource(R.string.reset)) }
                     }
                 }
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    "Inizia da un ritaglio dritto: trascina angoli e maniglie laterali per regolare i bordi, " +
-                        "oppure premi \"Rileva foglio\" per rilevare automaticamente l'inclinazione del foglio.",
+                    stringResource(R.string.crop_hint),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-            }
-
-            if (pendingPages.isNotEmpty()) {
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                ) {
-                    Text(
-                        "${pendingPages.size} ${if (pendingPages.size == 1) "pagina" else "pagine"} in memoria — verranno incluse nel PDF",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                    )
                 }
             }
 
+            // Riga discreta (non un banner): le pagine accumulate restano
+            // visibili senza rubare spazio verticale all'anteprima.
+            if (pendingPages.isNotEmpty()) {
+                Text(
+                    stringResource(R.string.pending_included, pluralStringResource(R.plurals.pages_count, pendingPages.size, pendingPages.size)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                )
+            }
+
+            if (isSignatureMode) {
+                // Modalita' firma: Annulla (scarta lo scatto, torna a
+                // Impostazioni) e Salva (warp + filtro + regolazioni +
+                // PNG trasparente) simmetrici, stessa altezza.
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.cancelSignature()
+                            onSignatureDone()
+                        },
+                        enabled = !uiState.isSaving,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp)
+                    ) {
+                        Text(
+                            stringResource(R.string.cancel),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    Button(
+                        onClick = { viewModel.saveSignature() },
+                        enabled = !uiState.isSaving && uiState.previewBitmap != null,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp)
+                    ) {
+                        if (uiState.isSaving) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp), strokeWidth = 2.dp,
+                                color = Color.White
+                            )
+                        } else {
+                            Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                stringResource(R.string.save),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            } else if (viewModel.isEditingExistingPage) {
+            // "Modifica pagina": Salva aggiorna la pagina del documento
+            // (save() con pageId esistente), niente dialog PDF e niente
+            // "+ Altra pagina".
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(16.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                OutlinedButton(
-                    onClick = { viewModel.savePagePlus() },
-                    enabled = !uiState.isSaving && uiState.previewBitmap != null,
-                    modifier = Modifier.weight(1f)
-                ) { Text("Salva pagina +") }
                 Button(
-                    onClick = { showSaveDialog = true },
+                    onClick = { viewModel.save(false) },
                     enabled = !uiState.isSaving && uiState.previewBitmap != null,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp)
                 ) {
                     if (uiState.isSaving) {
                         CircularProgressIndicator(
@@ -387,11 +687,127 @@ fun CropAndEnhanceScreen(
                     } else {
                         Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Salva")
+                        Text(
+                            stringResource(R.string.save),
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
             }
+            } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedButton(
+                    // Aggiunta a un documento esistente: salva la pagina
+                    // subito nel documento e torna alla fotocamera
+                    // (isAddingPage), senza accumulare pagine in pending
+                    // ne' mostrare il dialog di nuovo documento.
+                    onClick = {
+                        if (viewModel.isAddingPageToDocument) {
+                            viewModel.save(addAnotherPage = true)
+                        } else {
+                            viewModel.savePagePlus()
+                        }
+                    },
+                    enabled = !uiState.isSaving && uiState.previewBitmap != null,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp)
+                ) {
+                    Icon(
+                        Icons.Outlined.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        stringResource(R.string.add_page),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                Button(
+                    // Aggiunta a un documento esistente: Salva appende
+                    // la pagina al documento (save(false)), senza dialog
+                    // di nome PDF / area di lavoro / tag.
+                    onClick = {
+                        if (viewModel.isAddingPageToDocument) {
+                            viewModel.save(addAnotherPage = false)
+                        } else {
+                            showSaveDialog = true
+                        }
+                    },
+                    enabled = !uiState.isSaving && uiState.previewBitmap != null,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp)
+                ) {
+                    if (uiState.isSaving) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp), strokeWidth = 2.dp,
+                            color = Color.White
+                        )
+                    } else {
+                        Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.save))
+                    }
+                }
+            }
+            }
         }
+    }
+
+    if (showTextDialog) {
+        AlertDialog(
+            onDismissRequest = { showTextDialog = false },
+            title = {
+                Text(
+                    stringResource(
+                        if (uiState.textOverlay != null) R.string.edit_text else R.string.add_text
+                    )
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = textDraft,
+                        onValueChange = { textDraft = it },
+                        label = { Text(stringResource(R.string.text_placeholder)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = textColorDraft == android.graphics.Color.BLACK,
+                            onClick = { textColorDraft = android.graphics.Color.BLACK },
+                            label = { Text(stringResource(R.string.black)) }
+                        )
+                        FilterChip(
+                            selected = textColorDraft == android.graphics.Color.parseColor("#1B2A6B"),
+                            onClick = { textColorDraft = android.graphics.Color.parseColor("#1B2A6B") },
+                            label = { Text(stringResource(R.string.dark_blue)) }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showTextDialog = false
+                    viewModel.setTextOverlay(textDraft, textColorDraft)
+                }) { Text(stringResource(R.string.insert)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTextDialog = false }) { Text(stringResource(R.string.cancel)) }
+            }
+        )
     }
 
     if (showSaveDialog) {
@@ -399,9 +815,9 @@ fun CropAndEnhanceScreen(
             pendingPageCount = pendingPages.size,
             workspaces = workspaces,
             onDismiss = { showSaveDialog = false },
-            onConfirm = { fileName, destination, uri, workspace, tags, quality ->
+            onConfirm = { fileName, destination, uri, workspace, tags, quality, password ->
                 showSaveDialog = false
-                viewModel.savePdf(fileName, destination, uri, workspace, tags, quality)
+                viewModel.savePdf(fileName, destination, uri, workspace, tags, quality, password)
             }
         )
     }
@@ -423,7 +839,8 @@ fun SavePdfDialog(
         outputUri: Uri?,
         workspace: String,
         tags: List<String>,
-        quality: PdfQuality
+        quality: PdfQuality,
+        password: String?
     ) -> Unit
 ) {
     val defaultName = "folio-${LocalDate.now()}.pdf"
@@ -448,6 +865,9 @@ fun SavePdfDialog(
     var pendingSafWorkspace by remember { mutableStateOf("Generale") }
     var pendingSafTags by remember { mutableStateOf<List<String>>(emptyList()) }
     var pendingSafQuality by remember { mutableStateOf(PdfQuality.MEDIUM) }
+    var pendingSafPassword by remember { mutableStateOf<String?>(null) }
+    var protectWithPassword by remember { mutableStateOf(false) }
+    var password by remember { mutableStateOf("") }
     val focusRequester = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
@@ -460,13 +880,13 @@ fun SavePdfDialog(
         val name = pendingSafName
         pendingSafName = null
         if (uri != null && name != null) {
-            onConfirm(name, SaveDestination.SAF, uri, pendingSafWorkspace, pendingSafTags, pendingSafQuality)
+            onConfirm(name, SaveDestination.SAF, uri, pendingSafWorkspace, pendingSafTags, pendingSafQuality, pendingSafPassword)
         }
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Salva PDF") },
+        title = { Text(stringResource(R.string.save_pdf)) },
         text = {
             Column(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -476,13 +896,13 @@ fun SavePdfDialog(
                     .verticalScroll(rememberScrollState())
             ) {
                 Text(
-                    "Verranno esportate ${pendingPageCount + 1} ${if (pendingPageCount + 1 == 1) "pagina" else "pagine"} in un unico file PDF.",
+                    pluralStringResource(R.plurals.export_pages, pendingPageCount + 1, pendingPageCount + 1),
                     style = MaterialTheme.typography.bodyMedium
                 )
                 OutlinedTextField(
                     value = fileName,
                     onValueChange = { fileName = it },
-                    label = { Text("Nome file") },
+                    label = { Text(stringResource(R.string.file_name)) },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -492,20 +912,34 @@ fun SavePdfDialog(
                         imeAction = ImeAction.Done
                     )
                 )
-                Text("Qualita'", style = MaterialTheme.typography.labelLarge)
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                ) {
-                    PdfQuality.values().forEach { q ->
-                        FilterChip(
-                            selected = quality == q,
-                            onClick = { quality = q },
-                            label = { Text(q.label) }
-                        )
-                    }
+                Text(stringResource(R.string.quality), style = MaterialTheme.typography.labelLarge)
+                // Slider a 5 tacche + stima totale su tutte le pagine
+                // (pending + pagina corrente).
+                PdfQualitySlider(
+                    quality = quality,
+                    onQualityChange = { quality = it },
+                    pageCount = pendingPageCount + 1
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(
+                        checked = protectWithPassword,
+                        onCheckedChange = { protectWithPassword = it }
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.protect_with_password), style = MaterialTheme.typography.bodyMedium)
                 }
-                Text("Area di lavoro", style = MaterialTheme.typography.labelLarge)
+                if (protectWithPassword) {
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text(stringResource(R.string.pdf_password)) },
+                        singleLine = true,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Text(stringResource(R.string.workspace), style = MaterialTheme.typography.labelLarge)
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
@@ -520,10 +954,10 @@ fun SavePdfDialog(
                     FilterChip(
                         selected = false,
                         onClick = { showNewWorkspace = true },
-                        label = { Text("+ Nuova") }
+                        label = { Text(stringResource(R.string.add_new)) }
                     )
                 }
-                Text("Tag", style = MaterialTheme.typography.labelLarge)
+                Text(stringResource(R.string.tags), style = MaterialTheme.typography.labelLarge)
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
@@ -546,7 +980,7 @@ fun SavePdfDialog(
                     OutlinedTextField(
                         value = customTag,
                         onValueChange = { customTag = it },
-                        label = { Text("Nuovo tag") },
+                        label = { Text(stringResource(R.string.new_tag)) },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
@@ -566,14 +1000,14 @@ fun SavePdfDialog(
                             selectedTags = selectedTags + tag
                         }
                         customTag = ""
-                    }) { Text("Aggiungi") }
+                    }) { Text(stringResource(R.string.add)) }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     RadioButton(
                         selected = destination == SaveDestination.APP_ARCHIVE,
                         onClick = { destination = SaveDestination.APP_ARCHIVE }
                     )
-                    Text("Archivio App (Folio)", style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(R.string.archive_app), style = MaterialTheme.typography.bodyMedium)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     RadioButton(
@@ -581,7 +1015,7 @@ fun SavePdfDialog(
                         onClick = { destination = SaveDestination.SAF }
                     )
                     Text(
-                        "Cartella Download / Scegli cartella...",
+                        stringResource(R.string.choose_download),
                         style = MaterialTheme.typography.bodyMedium
                     )
                 }
@@ -593,31 +1027,33 @@ fun SavePdfDialog(
                     if (it.isBlank()) defaultName
                     else if (it.endsWith(".pdf", ignoreCase = true)) it else "$it.pdf"
                 }
+                val effectivePassword = if (protectWithPassword) password.trim().takeIf { it.isNotEmpty() } else null
                 if (destination == SaveDestination.SAF) {
                     pendingSafName = name
                     pendingSafWorkspace = selectedWorkspace
                     pendingSafTags = selectedTags
                     pendingSafQuality = quality
+                    pendingSafPassword = effectivePassword
                     createDocumentLauncher.launch(name)
                 } else {
-                    onConfirm(name, SaveDestination.APP_ARCHIVE, null, selectedWorkspace, selectedTags, quality)
+                    onConfirm(name, SaveDestination.APP_ARCHIVE, null, selectedWorkspace, selectedTags, quality, effectivePassword)
                 }
-            }) { Text("Salva") }
+            }) { Text(stringResource(R.string.save)) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Annulla") }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
         }
     )
 
     if (showNewWorkspace) {
         AlertDialog(
             onDismissRequest = { showNewWorkspace = false },
-            title = { Text("Nuova area di lavoro") },
+            title = { Text(stringResource(R.string.new_workspace)) },
             text = {
                 OutlinedTextField(
                     value = newWorkspaceName,
                     onValueChange = { newWorkspaceName = it },
-                    label = { Text("Nome area di lavoro") },
+                    label = { Text(stringResource(R.string.workspace_name)) },
                     singleLine = true
                 )
             },
@@ -632,10 +1068,10 @@ fun SavePdfDialog(
                     }
                     newWorkspaceName = ""
                     showNewWorkspace = false
-                }) { Text("Crea") }
+                }) { Text(stringResource(R.string.create)) }
             },
             dismissButton = {
-                TextButton(onClick = { showNewWorkspace = false }) { Text("Annulla") }
+                TextButton(onClick = { showNewWorkspace = false }) { Text(stringResource(R.string.cancel)) }
             }
         )
     }
@@ -673,19 +1109,178 @@ private fun valueText(value: Float, range: ClosedFloatingPointRange<Float>): Str
  * Effetto esplicito della scelta Formato: riguarda SOLO il PDF finale,
  * mai i bordi di ritaglio (che restano liberi e sotto controllo utente).
  */
+@Composable
 private fun formatEffectLabel(format: PageFormat): String = when (format) {
     PageFormat.A4_PORTRAIT ->
-        "Solo esportazione PDF: l'immagine ritagliata verrà centrata su A4 verticale (595 × 842 pt) senza tagliare i bordi."
+        stringResource(R.string.format_effect_a4_portrait)
     PageFormat.A4_LANDSCAPE ->
-        "Solo esportazione PDF: l'immagine ritagliata verrà centrata su A4 orizzontale (842 × 595 pt) senza tagliare i bordi."
+        stringResource(R.string.format_effect_a4_landscape)
     PageFormat.LETTER ->
-        "Solo esportazione PDF: l'immagine ritagliata verrà centrata su Lettera (612 × 792 pt) senza tagliare i bordi."
+        stringResource(R.string.format_effect_letter)
     PageFormat.AUTO ->
-        "Solo esportazione PDF: la pagina PDF avrà le proporzioni reali dell'immagine ritagliata."
+        stringResource(R.string.format_effect_auto)
     PageFormat.FREE ->
-        "Solo esportazione PDF: la pagina PDF avrà le proporzioni libere dell'immagine ritagliata."
+        stringResource(R.string.format_effect_free)
     PageFormat.RECEIPT ->
-        "Solo esportazione PDF: la pagina PDF sarà una ricevuta stretta, proporzionata al ritaglio."
+        stringResource(R.string.format_effect_receipt)
+}
+
+/**
+ * Overlay firma/testo sopra l'anteprima: proietta le coordinate
+ * della pagina warpata sul quad di ritaglio (interpolazione
+ * bilineare, [ScanGeometry.quadPoint]). In modifica, un solo gesto
+ * `detectTransformGestures` sposta (drag), ridimensiona (pinch) e
+ * ruota (2 dita); fuori modifica non intercetta i tocchi, cosi' il
+ * ritaglio resta trascinabile. Il bordo tratteggiato blu marca lo
+ * stato di modifica.
+ */
+@Composable
+private fun PageOverlays(
+    bitmap: Bitmap?,
+    corners: List<ScanCorner>,
+    signatureBitmap: Bitmap?,
+    signatureOverlay: io.github.gentuser.folio.data.model.SignatureOverlay?,
+    signatureEditing: Boolean,
+    textOverlay: io.github.gentuser.folio.data.model.TextOverlay?,
+    textEditing: Boolean,
+    onSignatureTransform: (io.github.gentuser.folio.data.model.OverlayTransform) -> Unit,
+    onTextTransform: (io.github.gentuser.folio.data.model.OverlayTransform) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (bitmap == null || (signatureOverlay == null && textOverlay == null)) return
+    val density = LocalDensity.current
+    val sigOverlayState = androidx.compose.runtime.rememberUpdatedState(signatureOverlay)
+    val sigEditingState = androidx.compose.runtime.rememberUpdatedState(signatureEditing)
+    val textOverlayState = androidx.compose.runtime.rememberUpdatedState(textOverlay)
+    val textEditingState = androidx.compose.runtime.rememberUpdatedState(textEditing)
+    val sigCallback = androidx.compose.runtime.rememberUpdatedState(onSignatureTransform)
+    val textCallback = androidx.compose.runtime.rememberUpdatedState(onTextTransform)
+    val primaryColor = MaterialTheme.colorScheme.primary
+
+    BoxWithConstraints(modifier) {
+        val contentRect = remember(bitmap.width, bitmap.height, maxWidth, maxHeight, density) {
+            val containerWpx = with(density) { maxWidth.toPx() }
+            val containerHpx = with(density) { maxHeight.toPx() }
+            ScanGeometry.fitRect(
+                containerWidth = containerWpx,
+                containerHeight = containerHpx,
+                imageWidth = bitmap.width.toFloat(),
+                imageHeight = bitmap.height.toFloat()
+            )
+        }
+        val offsetPx = Offset(contentRect.left, contentRect.top)
+        fun displayPoint(u: Float, v: Float): Offset {
+            val p = ScanGeometry.quadPoint(corners, u, v)
+            return Offset(
+                offsetPx.x + p.x * contentRect.width,
+                offsetPx.y + p.y * contentRect.height
+            )
+        }
+        val ordered = ScanCorner.ordered(corners)
+        fun pointPx(c: ScanCorner) = Offset(
+            offsetPx.x + c.x * contentRect.width,
+            offsetPx.y + c.y * contentRect.height
+        )
+        fun dist(a: Offset, b: Offset): Float = hypot(a.x - b.x, a.y - b.y)
+        val avgPageWidth = (dist(pointPx(ordered[0]), pointPx(ordered[1])) +
+            dist(pointPx(ordered[3]), pointPx(ordered[2]))) / 2f
+        val avgPageHeight = (dist(pointPx(ordered[0]), pointPx(ordered[3])) +
+            dist(pointPx(ordered[1]), pointPx(ordered[2]))) / 2f
+        val avgWidthState = androidx.compose.runtime.rememberUpdatedState(avgPageWidth)
+        val avgHeightState = androidx.compose.runtime.rememberUpdatedState(avgPageHeight)
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, pan, zoom, rotation ->
+                        val sig = sigOverlayState.value
+                        if (sigEditingState.value && sig != null) {
+                            var t = sig.transform
+                            t = t.movedBy(pan.x / avgWidthState.value.coerceAtLeast(1f), pan.y / avgHeightState.value.coerceAtLeast(1f))
+                            t = t.scaledBy(zoom, 0.05f, 1.0f)
+                            t = t.rotatedBy(rotation)
+                            sigCallback.value(t)
+                        } else if (textEditingState.value) {
+                            val text = textOverlayState.value ?: return@detectTransformGestures
+                            var t = text.transform
+                            t = t.movedBy(pan.x / avgWidthState.value.coerceAtLeast(1f), pan.y / avgHeightState.value.coerceAtLeast(1f))
+                            t = t.scaledBy(zoom, 0.01f, 0.15f)
+                            t = t.rotatedBy(rotation)
+                            textCallback.value(t)
+                        }
+                    }
+                }
+        ) {
+            if (signatureBitmap != null && signatureOverlay != null) {
+                val t = signatureOverlay.transform
+                val sigW = t.scale * avgPageWidth
+                val sigH = sigW * signatureBitmap.height / signatureBitmap.width
+                val center = displayPoint(t.centerX, t.centerY)
+                // post* pre-moltiplica (M = op * M): ordine inverso per
+                // ottenere T(centro) * R * S * T(-meta' sorgente).
+                val matrix = android.graphics.Matrix().apply {
+                    setTranslate(0f, 0f)
+                    postTranslate(-signatureBitmap.width / 2f, -signatureBitmap.height / 2f)
+                    postScale(sigW / signatureBitmap.width, sigH / signatureBitmap.height)
+                    postRotate(t.rotationDegrees)
+                    postTranslate(center.x, center.y)
+                }
+                drawContext.canvas.nativeCanvas.drawBitmap(
+                    signatureBitmap, matrix,
+                    android.graphics.Paint().apply { isFilterBitmap = true }
+                )
+                if (signatureEditing) {
+                    drawContext.canvas.nativeCanvas.save()
+                    drawContext.canvas.nativeCanvas.translate(center.x, center.y)
+                    drawContext.canvas.nativeCanvas.rotate(t.rotationDegrees)
+                    drawContext.canvas.nativeCanvas.drawRect(
+                        android.graphics.RectF(-sigW / 2f, -sigH / 2f, sigW / 2f, sigH / 2f),
+                        android.graphics.Paint().apply {
+                            color = primaryColor.toArgb()
+                            style = android.graphics.Paint.Style.STROKE
+                            strokeWidth = 2f
+                            pathEffect = android.graphics.DashPathEffect(
+                                floatArrayOf(10f, 6f), 0f
+                            )
+                        }
+                    )
+                    drawContext.canvas.nativeCanvas.restore()
+                }
+            }
+            if (textOverlay != null) {
+                val t = textOverlay.transform
+                val fontSize = t.scale * avgPageHeight
+                val paint = android.graphics.Paint().apply {
+                    color = textOverlay.color
+                    textSize = fontSize
+                    typeface = android.graphics.Typeface.DEFAULT_BOLD
+                    textAlign = android.graphics.Paint.Align.CENTER
+                    isAntiAlias = true
+                }
+                val center = displayPoint(t.centerX, t.centerY)
+                drawContext.canvas.nativeCanvas.save()
+                drawContext.canvas.nativeCanvas.translate(center.x, center.y)
+                drawContext.canvas.nativeCanvas.rotate(t.rotationDegrees)
+                drawContext.canvas.nativeCanvas.drawText(textOverlay.text, 0f, fontSize * 0.35f, paint)
+                if (textEditing) {
+                    val w = paint.measureText(textOverlay.text)
+                    drawContext.canvas.nativeCanvas.drawRect(
+                        android.graphics.RectF(-w / 2f, -fontSize * 0.7f, w / 2f, fontSize * 0.7f),
+                        android.graphics.Paint().apply {
+                            color = primaryColor.toArgb()
+                            style = android.graphics.Paint.Style.STROKE
+                            strokeWidth = 2f
+                            pathEffect = android.graphics.DashPathEffect(
+                                floatArrayOf(10f, 6f), 0f
+                            )
+                        }
+                    )
+                }
+                drawContext.canvas.nativeCanvas.restore()
+            }
+        }
+    }
 }
 
 @Composable
@@ -693,6 +1288,8 @@ private fun CropEditor(
     bitmap: Bitmap?,
     corners: List<ScanCorner>,
     showHandles: Boolean = true,
+    /** Modalita' firma: scacchiera sotto la bitmap, trasparenza reale. */
+    checkerboard: Boolean = false,
     onCornersChanged: (List<ScanCorner>) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -818,7 +1415,8 @@ private fun CropEditor(
             displayIntSize.width.toFloat(), displayIntSize.height.toFloat()
         )
 
-        Canvas(
+        val loadingText = stringResource(R.string.loading_image)
+    Canvas(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(bitmap, showHandles) {
@@ -882,6 +1480,32 @@ private fun CropEditor(
         ) {
             containerSize.value = size
             if (bitmap != null) {
+                if (checkerboard) {
+                    // Scacchiera grigio chiaro/bianco sotto la bitmap: i
+                    // pixel con alfa 0 della preview firma la lasciano
+                    // trasparire, come negli editor grafici.
+                    val cell = 24.dp.toPx()
+                    val left = displayIntOffset.x.toFloat()
+                    val top = displayIntOffset.y.toFloat()
+                    var row = 0
+                    var cy = top
+                    while (cy < top + displaySizeFloat.height) {
+                        var col = 0
+                        var cx = left
+                        while (cx < left + displaySizeFloat.width) {
+                            drawRect(
+                                color = if ((row + col) % 2 == 0) Color.White
+                                else Color(0xFFE8E8E8),
+                                topLeft = Offset(cx, cy),
+                                size = Size(cell, cell)
+                            )
+                            cx += cell
+                            col++
+                        }
+                        cy += cell
+                        row++
+                    }
+                }
                 drawImage(
                     image = bitmap.asImageBitmap(),
                     srcOffset = IntOffset.Zero,
@@ -896,6 +1520,34 @@ private fun CropEditor(
                     androidx.compose.ui.geometry.Offset(
                         px + it.x * displaySizeFloat.width,
                         py + it.y * displaySizeFloat.height
+                    )
+                }
+                if (checkerboard) {
+                    // Modalita' firma: oscura tutto cio' che sta FUORI dal
+                    // riquadro (tavolo, ombre attorno al foglio), cosi'
+                    // l'attenzione resta sul ritaglio su scacchiera.
+                    val dimPath = android.graphics.Path().apply {
+                        addRect(
+                            android.graphics.RectF(
+                                px, py,
+                                px + displaySizeFloat.width,
+                                py + displaySizeFloat.height
+                            ),
+                            android.graphics.Path.Direction.CW
+                        )
+                        if (points.size >= 3) {
+                            moveTo(points[0].x, points[0].y)
+                            for (i in 1 until points.size) lineTo(points[i].x, points[i].y)
+                            close()
+                        }
+                        fillType = android.graphics.Path.FillType.EVEN_ODD
+                    }
+                    drawContext.canvas.nativeCanvas.drawPath(
+                        dimPath,
+                        android.graphics.Paint().apply {
+                            color = Color.Black.copy(alpha = 0.65f).toArgb()
+                            style = android.graphics.Paint.Style.FILL
+                        }
                     )
                 }
                 val strokeColor = primaryColor
@@ -976,7 +1628,7 @@ private fun CropEditor(
                     )
                 )
                 drawContext.canvas.nativeCanvas.drawText(
-                    "Caricamento immagine...",
+                    loadingText,
                     displaySizeFloat.width / 2f,
                     displaySizeFloat.height / 2f,
                     android.graphics.Paint().apply {

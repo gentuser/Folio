@@ -36,7 +36,7 @@ class Converters {
 
 @Database(
     entities = [DocumentEntity::class, PageEntity::class, WorkspaceEntity::class],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -55,7 +55,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "docuflow.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .addCallback(
                         object : RoomDatabase.Callback() {
                             override fun onCreate(db: SupportSQLiteDatabase) {
@@ -143,6 +143,22 @@ abstract class AppDatabase : RoomDatabase() {
                         "SELECT DISTINCT `workspace`, `workspace`, strftime('%s','now') * 1000 " +
                         "FROM `documents` WHERE trim(`workspace`) != '' AND NOT EXISTS " +
                         "(SELECT 1 FROM `workspaces` w WHERE w.`displayName` = `documents`.`workspace` COLLATE NOCASE)"
+                )
+            }
+        }
+
+        /**
+         * v4 -> v5: indicizzazione OCR per la ricerca Home. Mai distruttiva:
+         * documenti esistenti partono non indicizzati e vengono elaborati
+         * in background alla prossima apertura della Home.
+         */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `documents` ADD COLUMN `ocrText` TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "ALTER TABLE `documents` ADD COLUMN `ocrIndexed` INTEGER NOT NULL DEFAULT 0"
                 )
             }
         }

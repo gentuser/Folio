@@ -8,6 +8,7 @@ import io.github.gentuser.folio.data.local.DocumentEntity
 import io.github.gentuser.folio.data.local.PageEntity
 import io.github.gentuser.folio.data.local.WorkspaceDao
 import io.github.gentuser.folio.data.local.WorkspaceEntity
+import io.github.gentuser.folio.R
 import io.github.gentuser.folio.data.model.WorkspaceNameValidator
 import io.github.gentuser.folio.data.model.WorkspaceUtils
 import kotlinx.coroutines.Dispatchers
@@ -37,7 +38,7 @@ class DocumentRepository(
     /** Esito di creazione/rinomina area di lavoro: mai eccezioni verso la UI. */
     sealed interface WorkspaceResult {
         data class Success(val workspace: WorkspaceEntity) : WorkspaceResult
-        data class Error(val message: String) : WorkspaceResult
+        data class Error(@androidx.annotation.StringRes val messageRes: Int) : WorkspaceResult
     }
 
     // --- Flussi reattivi -------------------------------------------------
@@ -135,6 +136,15 @@ class DocumentRepository(
         dao.updateTags(documentId, WorkspaceUtils.joinTags(tags))
     }
 
+    /** Persiste il testo OCR aggregato (ricerca Home) e segna il documento indicizzato. */
+    suspend fun updateOcrText(documentId: Long, ocrText: String) {
+        dao.updateOcrText(documentId, ocrText)
+    }
+
+    /** Documenti da indicizzare OCR (mai elaborati): vedi [OcrIndexer]. */
+    suspend fun getDocumentsNeedingOcr(): List<DocumentEntity> =
+        dao.getDocumentsNeedingOcr()
+
     suspend fun updateDocumentWorkspaceAndTags(
         documentId: Long,
         workspace: String,
@@ -202,7 +212,7 @@ class DocumentRepository(
         }
         when (val result = WorkspaceNameValidator.validate(rawName, existing)) {
             is WorkspaceNameValidator.ValidationResult.Invalid ->
-                WorkspaceResult.Error(result.error)
+                WorkspaceResult.Error(errorReasonRes(result.reason))
             is WorkspaceNameValidator.ValidationResult.Valid -> {
                 val id = workspaceDao.insert(
                     WorkspaceEntity(displayName = result.displayName, folderName = result.folderName)
@@ -211,7 +221,7 @@ class DocumentRepository(
                     workspaceDao.getByDisplayName(result.displayName)?.let {
                         return@withContext WorkspaceResult.Success(it)
                     }
-                    return@withContext WorkspaceResult.Error(WorkspaceNameValidator.ERR_DUPLICATE)
+                    return@withContext WorkspaceResult.Error(errorReasonRes(WorkspaceNameValidator.ErrorReason.DUPLICATE))
                 }
                 File(workspacesBaseDir(), result.folderName).mkdirs()
                 WorkspaceResult.Success(
@@ -224,7 +234,7 @@ class DocumentRepository(
     /** Rinomina per id (SettingsScreen). */
     suspend fun renameWorkspace(workspaceId: Long, rawNewName: String): WorkspaceResult {
         val entity = workspaceDao.getById(workspaceId)
-            ?: return WorkspaceResult.Error("Area di lavoro non trovata")
+            ?: return WorkspaceResult.Error(R.string.err_workspace_not_found)
         return renameWorkspaceEntity(entity, rawNewName)
     }
 
@@ -244,7 +254,7 @@ class DocumentRepository(
                 val result = WorkspaceNameValidator.validate(rawNewName, existing)
             ) {
                 is WorkspaceNameValidator.ValidationResult.Invalid ->
-                    return@withContext WorkspaceResult.Error(result.error)
+                    return@withContext WorkspaceResult.Error(errorReasonRes(result.reason))
                 is WorkspaceNameValidator.ValidationResult.Valid -> result
             }
             if (validated.displayName.equals(entity.displayName, ignoreCase = true) &&
@@ -268,11 +278,11 @@ class DocumentRepository(
                     destDir.deleteRecursively()
                 }
                 if (destDir.exists() && destDir.listFiles()?.isNotEmpty() == true) {
-                    return@withContext WorkspaceResult.Error(WorkspaceNameValidator.ERR_FOLDER_COLLISION)
+                    return@withContext WorkspaceResult.Error(errorReasonRes(WorkspaceNameValidator.ErrorReason.FOLDER_COLLISION))
                 }
                 if (!sourceDir.renameTo(destDir)) {
                     if (!copyRecursively(sourceDir, destDir) || !destDir.isDirectory) {
-                        return@withContext WorkspaceResult.Error("Impossibile rinominare la cartella.")
+                        return@withContext WorkspaceResult.Error(R.string.rename_folder_failed)
                     }
                     sourceDir.deleteRecursively()
                 }
@@ -308,7 +318,7 @@ class DocumentRepository(
                 if (sourceDir != null && sourceDir != destDir && destDir.isDirectory && !sourceDir.exists()) {
                     destDir.renameTo(sourceDir)
                 }
-                return@withContext WorkspaceResult.Error("Impossibile rinominare la cartella.")
+                return@withContext WorkspaceResult.Error(R.string.rename_folder_failed)
             }
             WorkspaceResult.Success(entity.copy(displayName = validated.displayName, folderName = validated.folderName))
         }
@@ -538,7 +548,10 @@ class DocumentRepository(
      */
     suspend fun deletePage(page: PageEntity): Boolean = withContext(Dispatchers.IO) {
         val siblings = dao.getPages(page.documentId)
-        resolveStoredPath(page.processedPath).delete()
+        // Percorso condiviso da un'altra pagina rimasta: non cancellarlo,
+        // altrimenti la pagina sopravvissuta perderebbe la sua immagine.
+        val sharedProcessed = siblings.any { it.id != page.id && it.processedPath == page.processedPath }
+        if (!sharedProcessed) resolveStoredPath(page.processedPath).delete()
         // originalPath condiviso da un'altra pagina rimasta: non cancellarlo.
         val shared = siblings.any { it.id != page.id && it.originalPath == page.originalPath }
         if (!shared) resolveStoredPath(page.originalPath).delete()
@@ -551,6 +564,61 @@ class DocumentRepository(
             refreshDocumentStats(page.documentId, null)
             false
         }
+    }
+
+    /**
+     * Sostituisce tutte le pagine del documento con [newPages] (es.
+     * aggregazione 2-up / 4-up: una nuova riga per foglio composto).
+     * Le nuove righe vengono inserite, le vecchie rimosse e i file
+     * (`processedPath`/`originalPath`) non piu' referenziati dalle nuove
+     * pagine cancellati; i percorsi condivisi con una pagina nuova sono
+     * preservati. Le statistiche del documento vengono ricalcolate.
+     */
+    suspend fun replaceAllPages(documentId: Long, newPages: List<PageEntity>) =
+        withContext(Dispatchers.IO) {
+            val oldPages = dao.getPages(documentId)
+            dao.insertPages(newPages)
+            oldPages.forEach { dao.deletePage(it) }
+            val referenced = newPages.flatMap {
+                listOf(it.processedPath, it.originalPath)
+            }.toSet()
+            oldPages.forEach { old ->
+                if (old.processedPath !in referenced) {
+                    runCatching { resolveStoredPath(old.processedPath).delete() }
+                }
+                if (old.originalPath !in referenced) {
+                    runCatching { resolveStoredPath(old.originalPath).delete() }
+                }
+            }
+            refreshDocumentStats(documentId, null)
+        }
+
+    /**
+     * Ripristina le righe [snapshotPages] (con i loro id originali),
+     * cancellando le righe correnti e i file delle [previousPages] non
+     * piu' referenziati dallo snapshot. I file dei percorsi ripristinati
+     * devono essere gia' stati ricopiati dal backup dal chiamante: i
+     * percorsi presenti nello snapshot non vengono mai toccati qui.
+     */
+    suspend fun restorePages(
+        documentId: Long,
+        snapshotPages: List<PageEntity>,
+        previousPages: List<PageEntity>
+    ) = withContext(Dispatchers.IO) {
+        val referenced = snapshotPages.flatMap {
+            listOf(it.processedPath, it.originalPath)
+        }.toSet()
+        dao.deleteAllPages(documentId)
+        dao.insertPages(snapshotPages)
+        previousPages.forEach { old ->
+            if (old.processedPath !in referenced) {
+                runCatching { resolveStoredPath(old.processedPath).delete() }
+            }
+            if (old.originalPath !in referenced) {
+                runCatching { resolveStoredPath(old.originalPath).delete() }
+            }
+        }
+        refreshDocumentStats(documentId, null)
     }
 
     /** Reordina: [orderedIds] deve contenere tutti gli id delle pagine del documento. */
@@ -633,6 +701,13 @@ class DocumentRepository(
     /** Ricostruisce il [File] da un percorso persistito (relativo o assoluto). */
     fun resolveStoredPath(path: String): File =
         if (File(path).isAbsolute) File(path) else File(context.filesDir, path)
+
+    /** Firma personale salvata (PNG trasparente) in `filesDir`. */
+    fun signatureFile(): File = File(context.filesDir, "signature.png")
+
+    fun hasSignature(): Boolean = signatureFile().exists()
+
+    fun deleteSignature(): Boolean = runCatching { signatureFile().delete() }.getOrDefault(false)
 
     /** File temporaneo per una nuova cattura / import in attesa di crop.
      *  Solo in `cacheDir`: Android puo' svuotarlo, non deve contenere dati salvati. */
@@ -722,6 +797,13 @@ class DocumentRepository(
     }
 
     companion object {
+        /** Mappa un motivo di rifiuto del validatore sulla risorsa localizzata. */
+        fun errorReasonRes(reason: WorkspaceNameValidator.ErrorReason): Int = when (reason) {
+            WorkspaceNameValidator.ErrorReason.INVALID -> R.string.err_workspace_invalid
+            WorkspaceNameValidator.ErrorReason.DUPLICATE -> R.string.err_workspace_duplicate
+            WorkspaceNameValidator.ErrorReason.FOLDER_COLLISION -> R.string.err_workspace_folder_collision
+        }
+
         fun mimeTypeFor(file: File): String =
             MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase())
                 ?: "application/octet-stream"

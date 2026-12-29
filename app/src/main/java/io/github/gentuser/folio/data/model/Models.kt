@@ -1,6 +1,8 @@
 package io.github.gentuser.folio.data.model
 
 import android.graphics.PointF
+import java.util.Locale
+import kotlin.math.roundToInt
 
 /** Orientamento risolto di una singola pagina (mai assunto dal documento intero). */
 enum class DocumentOrientation {
@@ -41,16 +43,62 @@ enum class PageFilter(val label: String) {
 }
 
 /**
- * Livelli di compressione JPEG per l'export PDF: lato lungo massimo in
- * pixel e qualita' JPEG. Il PDF incorpora i byte JPEG gia' compressi
- * (stream DCTDecode, vedi PdfExporter), quindi il peso finale e' pari
- * al peso del JPEG: Bassa ~100-180 KB/pagina, Media ~220-400 KB,
- * Alta ~600 KB-1 MB.
+ * Livelli di compressione JPEG per l'export PDF (5 tacche, slider
+ * 0..4): lato lungo massimo in pixel, qualita' JPEG e stima di peso
+ * per pagina. Il PDF incorpora i byte JPEG gia' compressi (stream
+ * DCTDecode, vedi PdfExporter), quindi il peso finale e' pari al
+ * peso dei JPEG: stime indicative su foglio A4 tipico.
+ *
+ * I nomi storici LIGHT/MEDIUM/ORIGINAL non sono piu' livelli attivi:
+ * [fromLegacy] li mappa (LIGHT -> LOW, MEDIUM -> MEDIUM,
+ * ORIGINAL -> HIGH) per eventuali valori salvati da versioni
+ * precedenti; nessun DataStore/SharedPreferences li persiste oggi.
  */
-enum class PdfQuality(val label: String, val jpegQuality: Int, val maxDimension: Int) {
-    LIGHT("Bassa", 60, 1280),
-    MEDIUM("Media", 78, 2000),
-    ORIGINAL("Alta", 90, 2800)
+enum class PdfQuality(
+    val label: String,
+    val jpegQuality: Int,
+    val maxDimension: Int,
+    val estimatedBytesPerPage: Long
+) {
+    LOW("Bassa", 50, 1100, 85L * 1024),
+    MEDIUM_LOW("Medio-bassa", 65, 1450, 150L * 1024),
+    MEDIUM("Media", 75, 1850, 260L * 1024),
+    MEDIUM_HIGH("Medio-alta", 84, 2300, 420L * 1024),
+    HIGH("Alta", 92, 2800, 750L * 1024);
+
+    /** Stima del peso totale per [pageCount] pagine (media per pagina x pagine). */
+    fun estimatedSizeBytes(pageCount: Int): Long =
+        estimatedBytesPerPage * pageCount.coerceAtLeast(1)
+
+    companion object {
+        /** Livello per posizione dello slider (0..4), clampato ai bordi. */
+        fun fromIndex(index: Int): PdfQuality =
+            values().getOrElse(index.coerceIn(0, values().lastIndex)) { MEDIUM }
+
+        /** Mappa nomi legacy (LIGHT/MEDIUM/ORIGINAL) e nuovi nomi; ignoto -> MEDIUM. */
+        fun fromLegacy(name: String?): PdfQuality = when (name?.trim()?.uppercase()) {
+            "LIGHT" -> LOW
+            "ORIGINAL" -> HIGH
+            "LOW" -> LOW
+            "MEDIUM_LOW", "MEDIUMLOW" -> MEDIUM_LOW
+            "MEDIUM" -> MEDIUM
+            "MEDIUM_HIGH", "MEDIUMHIGH" -> MEDIUM_HIGH
+            "HIGH" -> HIGH
+            else -> MEDIUM
+        }
+
+        /**
+         * Formato leggibile per le stime: sotto 1 MB in KB interi
+         * (es. "420 KB"), da 1 MB in su in MB con 1 decimale
+         * (es. "1.3 MB").
+         */
+        fun formatEstimate(bytes: Long): String =
+            if (bytes < 1024L * 1024L) {
+                "${(bytes / 1024.0).roundToInt()} KB"
+            } else {
+                String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+            }
+    }
 }
 
 /**

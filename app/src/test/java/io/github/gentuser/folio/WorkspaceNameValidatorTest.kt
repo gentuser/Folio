@@ -30,7 +30,7 @@ class WorkspaceNameValidatorTest {
     @Test
     fun `validate rejects empty names`() {
         assertEquals(
-            ValidationResult.Invalid(WorkspaceNameValidator.ERR_INVALID),
+            ValidationResult.Invalid(WorkspaceNameValidator.ErrorReason.INVALID),
             WorkspaceNameValidator.validate("   ", emptyList())
         )
     }
@@ -40,7 +40,7 @@ class WorkspaceNameValidatorTest {
         listOf("a/b", "a\\b", "a:b", "a*b", "a?b", "a\"b", "a<b", "a>b", "a|b", "Café ☕").forEach { raw ->
             assertEquals(
                 "input: $raw",
-                ValidationResult.Invalid(WorkspaceNameValidator.ERR_INVALID),
+                ValidationResult.Invalid(WorkspaceNameValidator.ErrorReason.INVALID),
                 WorkspaceNameValidator.validate(raw, emptyList())
             )
         }
@@ -52,7 +52,7 @@ class WorkspaceNameValidatorTest {
             "  generale ",
             listOf(ExistingWorkspace("Generale", "generale"))
         )
-        assertEquals(ValidationResult.Invalid(WorkspaceNameValidator.ERR_DUPLICATE), result)
+        assertEquals(ValidationResult.Invalid(WorkspaceNameValidator.ErrorReason.DUPLICATE), result)
     }
 
     @Test
@@ -61,7 +61,7 @@ class WorkspaceNameValidatorTest {
             "Spese cafe",
             listOf(ExistingWorkspace("Spese café", "spese_cafe"))
         )
-        assertEquals(ValidationResult.Invalid(WorkspaceNameValidator.ERR_FOLDER_COLLISION), result)
+        assertEquals(ValidationResult.Invalid(WorkspaceNameValidator.ErrorReason.FOLDER_COLLISION), result)
     }
 
     @Test

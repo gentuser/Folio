@@ -23,6 +23,10 @@ data class DocumentEntity(
     val workspace: String = "Generale",
     /** Tag separati da virgola, es. "Fiscale, Garanzia". Usati per filtro/ricerca. */
     val tags: String = "",
+    /** Testo OCR (ML Kit, on-device) aggregato da tutte le pagine: cercabile in Home. */
+    val ocrText: String = "",
+    /** True una volta tentata l'indicizzazione OCR (anche se nessun testo trovato). */
+    val ocrIndexed: Boolean = false,
     /** Percorso della prima pagina processata, usata come miniatura. Null se vuoto. */
     val thumbnailPath: String? = null,
     val pageCount: Int = 0,

@@ -25,21 +25,28 @@ import java.io.File
 
 object Routes {
     const val HOME = "home"
-    const val CAMERA = "camera?documentId={documentId}"
+    const val CAMERA = "camera?documentId={documentId}&isAddingPage={isAddingPage}&signature={signature}"
     const val CAMERA_NO_DOCUMENT = "camera"
-    const val CROP = "crop/{filePath}?documentId={documentId}&pageId={pageId}"
+
+    /** Cattura firma (cornice 3:1): il file va in ScanSessionViewModel. */
+    fun cameraSignature() = "camera?documentId=-1&signature=true"
+    const val CROP = "crop/{filePath}?documentId={documentId}&pageId={pageId}&signature={signature}"
     const val DETAIL = "detail/{documentId}"
     const val VIEWER = "viewer/{documentId}"
     const val SETTINGS = "settings"
+    const val BARCODE_SCAN = "barcode-scan"
 
-    fun camera(documentId: Long?) = if (documentId != null) {
-        "camera?documentId=$documentId"
-    } else {
-        CAMERA_NO_DOCUMENT
+    fun camera(documentId: Long?, isAddingPage: Boolean = false) = when {
+        // "+ Pagina" dal crop: anche senza documento si passa per CAMERA
+        // (con flag) cosi' la fotocamera sa di tornare al crop.
+        isAddingPage -> "camera?documentId=${documentId ?: -1L}&isAddingPage=true"
+        documentId != null -> "camera?documentId=$documentId"
+        else -> CAMERA_NO_DOCUMENT
     }
 
-    fun crop(file: File, documentId: Long, pageId: Long = -1L) =
-        "crop/${Uri.encode(file.absolutePath)}?documentId=$documentId&pageId=$pageId"
+    fun crop(file: File, documentId: Long, pageId: Long = -1L, isSignatureMode: Boolean = false) =
+        "crop/${Uri.encode(file.absolutePath)}?documentId=$documentId&pageId=$pageId" +
+            if (isSignatureMode) "&signature=true" else ""
 
     fun detail(documentId: Long) = "detail/$documentId"
 
@@ -82,7 +89,14 @@ fun FolioNavHost(
                 onDocumentClick = { id -> navController.navigate(Routes.viewer(id)) },
                 onDocumentEdit = { id -> navController.navigate(Routes.detail(id)) },
                 viewModel = vm,
-                onSettings = { navController.navigate(Routes.SETTINGS) }
+                onSettings = { navController.navigate(Routes.SETTINGS) },
+                onBarcodeScan = { navController.navigate(Routes.BARCODE_SCAN) }
+            )
+        }
+
+        composable(Routes.BARCODE_SCAN) {
+            io.github.gentuser.folio.ui.screens.BarcodeScanScreen(
+                onBack = { navController.popBackStack() }
             )
         }
 
@@ -92,7 +106,12 @@ fun FolioNavHost(
             )
             SettingsScreen(
                 onBack = { navController.popBackStack() },
-                viewModel = vm
+                viewModel = vm,
+                scanSessionViewModel = scanSessionViewModel,
+                onScanSignature = { navController.navigate(Routes.cameraSignature()) },
+                onImportSignature = { file ->
+                    navController.navigate(Routes.crop(file, -1L, isSignatureMode = true))
+                }
             )
         }
 
@@ -117,16 +136,37 @@ fun FolioNavHost(
                 androidx.navigation.navArgument("documentId") {
                     type = androidx.navigation.NavType.LongType
                     defaultValue = -1L
+                },
+                androidx.navigation.navArgument("isAddingPage") {
+                    type = androidx.navigation.NavType.BoolType
+                    defaultValue = false
+                },
+                androidx.navigation.navArgument("signature") {
+                    type = androidx.navigation.NavType.BoolType
+                    defaultValue = false
                 }
             )
         ) { entry ->
             val raw = entry.arguments?.getLong("documentId") ?: -1L
             val docId = raw.takeIf { it != -1L }
+            val isAddingPage = entry.arguments?.getBoolean("isAddingPage") ?: false
+            val isSignatureCapture = entry.arguments?.getBoolean("signature") ?: false
             val vm: CameraViewModel = viewModel(factory = CameraViewModel.Factory)
             CameraScreen(
                 documentId = docId,
+                isAddingPage = isAddingPage,
+                isSignatureCapture = isSignatureCapture,
                 onCapture = { file, id ->
-                    navController.navigate(Routes.crop(file, id ?: -1L))
+                    if (isSignatureCapture) {
+                        // Edit firma: ritaglio sulla cornice 3:1 + filtro,
+                        // poi PNG trasparente. CameraScreen ha registrato
+                        // il NormalizedRect della cornice in sessione.
+                        navController.navigate(
+                            Routes.crop(file, id ?: -1L, isSignatureMode = true)
+                        )
+                    } else {
+                        navController.navigate(Routes.crop(file, id ?: -1L))
+                    }
                 },
                 onNext = { id ->
                     if (id != null) navController.navigate(Routes.detail(id)) {
@@ -147,12 +187,17 @@ fun FolioNavHost(
             arguments = listOf(
                 androidx.navigation.navArgument("filePath") { type = androidx.navigation.NavType.StringType },
                 androidx.navigation.navArgument("documentId") { type = androidx.navigation.NavType.LongType; defaultValue = -1L },
-                androidx.navigation.navArgument("pageId") { type = androidx.navigation.NavType.LongType; defaultValue = -1L }
+                androidx.navigation.navArgument("pageId") { type = androidx.navigation.NavType.LongType; defaultValue = -1L },
+                androidx.navigation.navArgument("signature") {
+                    type = androidx.navigation.NavType.BoolType
+                    defaultValue = false
+                }
             )
         ) { entry ->
             val filePath = Uri.decode(entry.arguments?.getString("filePath") ?: "")
             val documentId = entry.arguments?.getLong("documentId") ?: -1L
             val pageId = entry.arguments?.getLong("pageId") ?: -1L
+            val isSignatureMode = entry.arguments?.getBoolean("signature") ?: false
             val vm: CropEnhanceViewModel = viewModel(
                 factory = CropEnhanceViewModel.factory(
                     repository = repository,
@@ -160,17 +205,27 @@ fun FolioNavHost(
                     sourceFile = File(filePath),
                     documentId = documentId,
                     pageId = pageId,
-                    scanSession = scanSessionViewModel
+                    scanSession = scanSessionViewModel,
+                    isSignatureMode = isSignatureMode
                 )
             )
             CropAndEnhanceScreen(
                 documentId = documentId,
                 pageId = pageId,
+                isSignatureMode = isSignatureMode,
+                // Firma: Annulla/Salva escono direttamente da
+                // Impostazioni (salta anche la fotocamera).
+                onSignatureDone = {
+                    navController.popBackStack(Routes.SETTINGS, inclusive = false)
+                },
                 onBack = { navController.popBackStack() },
                 onSaveAndAddAnother = { id ->
                     // documentId == -1 => scansione nuova: camera senza documento,
                     // le pagine in pendingPages sopravvivono grazie all'owner condiviso.
-                    navController.navigate(Routes.camera(id.takeIf { it != -1L }))
+                    // isAddingPage=true: Fine/Indietro tornano a QUESTO crop.
+                    navController.navigate(
+                        Routes.camera(id.takeIf { it != -1L }, isAddingPage = true)
+                    )
                 },
                 viewModel = vm,
                 scanSessionViewModel = scanSessionViewModel,
@@ -198,6 +253,15 @@ fun FolioNavHost(
                 documentId = documentId,
                 onBack = { navController.popBackStack() },
                 onEdit = { id -> navController.navigate(Routes.detail(id)) },
+                // "Modifica pagina": editor sulla pagina GIA' appiattita
+                // (processedPath: firma/testo gia' fusi), ritaglio a tutto
+                // foglio; pageId esistente -> save() aggiorna la pagina.
+                onEditPage = { page ->
+                    navController.navigate(
+                        Routes.crop(repository.resolveStoredPath(page.processedPath), documentId, page.id)
+                    )
+                },
+                repository = repository,
                 viewModel = vm,
                 onFinished = {
                     navController.navigate(Routes.HOME) {

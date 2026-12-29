@@ -4,31 +4,55 @@ package io.github.gentuser.folio.ui.screens
 
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.Crop
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Draw
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.TextFields
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -43,38 +67,63 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
+import io.github.gentuser.folio.FolioApplication
+import io.github.gentuser.folio.R
 import io.github.gentuser.folio.data.local.PageEntity
+import io.github.gentuser.folio.data.model.OverlayTransform
+import io.github.gentuser.folio.data.model.PageOverlaysState
 import io.github.gentuser.folio.data.model.PdfQuality
+import io.github.gentuser.folio.data.model.SignatureOverlay
+import io.github.gentuser.folio.data.model.TextOverlay
+import io.github.gentuser.folio.data.repository.DocumentRepository
 import io.github.gentuser.folio.domain.ImageProcessor
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * Lettura del documento, sola lettura: tutte le pagine in sequenza
- * verticale scorrevole, con zoom pinch-to-zoom. Nessuna modifica qui:
- * per riordinare/ruotare/eliminare/aggiungere pagine si usa la
- * schermata di dettaglio (editor) tramite l'icona Modifica.
+ * Lettura del documento con barra di modifica inferiore: firme e testi
+ * vengono posizionati in memoria sulle pagine (overlay modificabili) e
+ * fusi definitivamente (flatten) solo al click su "Finito". "Modifica
+ * pagina" apre l'editor sulla pagina corrente, gia' appiattita;
+ * "Modifica" (icona) apre il dettaglio multipagina.
  */
 @Composable
 fun DocumentViewerScreen(
     documentId: Long,
     onBack: () -> Unit,
     onEdit: (Long) -> Unit,
+    onEditPage: (PageEntity) -> Unit,
     viewModel: DocumentDetailViewModel,
+    repository: DocumentRepository,
     // Torna alla Home ripulendo lo stack: usato dal pulsante "Finito"
     // e dal tasto Indietro (esportazione/salvataggio inclusi).
     onFinished: () -> Unit = {}
@@ -85,13 +134,80 @@ fun DocumentViewerScreen(
     val uiState by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
 
-    val currentPageIndex by remember {
-        derivedStateOf { listState.firstVisibleItemIndex }
+    // Overlay non ancora fusi, per pagina (in memoria, mai persistiti
+    // finche' "Finito" non fonde tutto sulla bitmap salvata). Sessione
+    // sempre fresca a ogni apertura: nessuna traccia di sessioni di
+    // firma precedenti (il flatten e' permanente nella bitmap, ma la
+    // possibilita' di firmare di nuovo non ha limiti).
+    var overlays by remember(documentId) { mutableStateOf<Map<Int, PageOverlaysState>>(emptyMap()) }
+    var signatureBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var showTextDialog by remember { mutableStateOf(false) }
+    var textDraft by remember { mutableStateOf("") }
+    var textColorDraft by remember { mutableStateOf(android.graphics.Color.BLACK) }
+    var isFinishing by remember { mutableStateOf(false) }
+    var showGestureHint by remember { mutableStateOf(false) }
+
+    // Pop-up gesture mostrato una sola volta, alla prima firma.
+    fun maybeShowGestureHint() {
+        val shown = context.getSharedPreferences(
+            FolioApplication.PREFS_NAME, android.content.Context.MODE_PRIVATE
+        ).getBoolean(FolioApplication.PREF_SIGNATURE_GESTURE_HINT, false)
+        if (!shown) showGestureHint = true
     }
+
+    // Pagina "corrente" = la prima (in alto) con almeno la meta' del
+    // corpo visibile nel viewport: con pagine piccole che stanno
+    // insieme sullo schermo la piu' visibile in pixel poteva essere
+    // sempre quella di sotto, e la barra agiva sulla pagina sbagliata.
+    // Solo se nessuna supera la meta' si ricade sulla piu' visibile.
+    val currentPageIndex by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            currentPageIndex(
+                info.visibleItemsInfo.map { VisibleItemRect(it.index, it.offset, it.size) },
+                info.viewportSize.height,
+                listState.firstVisibleItemIndex
+            )
+        }
+    }
+    val currentPage = uiState.pages.getOrNull(
+        currentPageIndex.coerceIn(0, (uiState.pages.size - 1).coerceAtLeast(0))
+    )
+    val currentOverlay = overlays[currentPageIndex]
 
     LaunchedEffect(uiState.statusMessage) {
         uiState.statusMessage?.let { snackbarHostState.showSnackbar(it) }
+    }
+
+    fun updateOverlay(pageIndex: Int, transform: PageOverlaysState.() -> PageOverlaysState) {
+        overlays = overlays + (pageIndex to (overlays[pageIndex] ?: PageOverlaysState()).transform())
+    }
+
+    fun finish() {
+        if (isFinishing) return
+        if (overlays.values.any { it.hasContent }) {
+            isFinishing = true
+            scope.launch {
+                // Flatten asincrono su Dispatchers.IO (nel ViewModel):
+                // solo in caso di successo si va in Home; in caso di
+                // errore si resta qui con Snackbar e overlay intatti.
+                val ok = viewModel.applyPageOverlays(overlays)
+                if (ok) {
+                    overlays = emptyMap()
+                    onFinished()
+                } else {
+                    isFinishing = false
+                    snackbarHostState.showSnackbar(
+                        context.getString(R.string.flatten_failed)
+                    )
+                }
+            }
+        } else {
+            onFinished()
+        }
     }
 
     Scaffold(
@@ -101,13 +217,13 @@ fun DocumentViewerScreen(
                 title = {
                     Column {
                         Text(
-                            uiState.document?.title ?: "Documento",
+                            uiState.document?.title ?: stringResource(R.string.document_fallback),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         if (uiState.pages.isNotEmpty()) {
                             Text(
-                                "${currentPageIndex + 1} / ${uiState.pages.size}",
+                                stringResource(R.string.page_indicator, currentPageIndex + 1, uiState.pages.size),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -116,25 +232,165 @@ fun DocumentViewerScreen(
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Indietro")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
                     }
                 },
                 actions = {
-                    if (uiState.isExporting) {
+                    if (uiState.isExporting || isFinishing) {
                         CircularProgressIndicator(
                             modifier = Modifier.padding(end = 8.dp).size(24.dp),
                             strokeWidth = 2.dp
                         )
                     }
                     IconButton(onClick = { viewModel.exportAndShare(PdfQuality.MEDIUM) }) {
-                        Icon(Icons.Filled.Share, contentDescription = "Condividi")
+                        Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.share))
                     }
                     IconButton(onClick = { onEdit(documentId) }) {
-                        Icon(Icons.Outlined.Edit, contentDescription = "Modifica documento")
+                        Icon(Icons.Outlined.Edit, contentDescription = stringResource(R.string.edit_document))
                     }
-                    TextButton(onClick = onFinished) { Text("Finito") }
+                    TextButton(onClick = { finish() }, enabled = !isFinishing) {
+                        Text(stringResource(R.string.finished))
+                    }
                 }
             )
+        },
+        bottomBar = {
+            Column {
+                // Riga di conferma sopra la barra: visibile solo mentre
+                // firma o testo della pagina corrente sono in modifica.
+                when {
+                    currentPage != null && currentOverlay?.signatureEditing == true -> {
+                        Text(
+                            stringResource(R.string.signature_gesture_hint_caption),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 16.dp, top = 8.dp)
+                        )
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { updateOverlay(currentPageIndex) { copy(signatureEditing = false) } },
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.confirm_signature), maxLines = 1, softWrap = false)
+                            }
+                            TextButton(onClick = {
+                                updateOverlay(currentPageIndex) { copy(signature = null, signatureEditing = false) }
+                            }) {
+                                Icon(Icons.Outlined.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.delete))
+                            }
+                        }
+                    }
+                    currentPage != null && currentOverlay?.textEditing == true -> {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { updateOverlay(currentPageIndex) { copy(textEditing = false) } },
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.confirm_text), maxLines = 1, softWrap = false)
+                            }
+                            TextButton(onClick = {
+                                updateOverlay(currentPageIndex) { copy(text = null, textEditing = false) }
+                            }) {
+                                Icon(Icons.Outlined.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.delete))
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .height(72.dp)
+                        .padding(horizontal = 4.dp)
+                ) {
+                    ViewerBottomAction(
+                        icon = { Icon(Icons.Outlined.Draw, contentDescription = null) },
+                        label = stringResource(R.string.signature),
+                        enabled = currentPage != null,
+                        onClick = {
+                            val page = currentPage ?: return@ViewerBottomAction
+                            when {
+                                currentOverlay?.signature != null -> {
+                                    maybeShowGestureHint()
+                                    updateOverlay(currentPageIndex) { copy(signatureEditing = true) }
+                                }
+                                !repository.hasSignature() ->
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar(
+                                            context.getString(R.string.signature_missing)
+                                        )
+                                    }
+                                else -> scope.launch {
+                                    val decoded = withContext(Dispatchers.IO) {
+                                        ImageProcessor.decodeSampledBitmapFromFile(
+                                            repository.signatureFile(), 800
+                                        )
+                                    }
+                                    if (decoded == null) {
+                                        snackbarHostState.showSnackbar(
+                                            context.getString(R.string.signature_missing)
+                                        )
+                                    } else {
+                                        signatureBitmap = decoded
+                                        maybeShowGestureHint()
+                                        updateOverlay(currentPageIndex) {
+                                            copy(
+                                                signature = SignatureOverlay(
+                                                    OverlayTransform(
+                                                        // Sempre una nuova istanza pulita,
+                                                        // mai residui di sessioni precedenti.
+                                                        centerX = 0.5f, centerY = 0.75f, scale = 0.35f
+                                                    )
+                                                ),
+                                                signatureEditing = true
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    )
+                    ViewerBottomAction(
+                        icon = { Icon(Icons.Outlined.TextFields, contentDescription = null) },
+                        label = stringResource(R.string.text),
+                        enabled = currentPage != null,
+                        onClick = {
+                            val existing = currentOverlay?.text
+                            textDraft = existing?.text.orEmpty()
+                            textColorDraft = existing?.color ?: android.graphics.Color.BLACK
+                            showTextDialog = true
+                        }
+                    )
+                    ViewerBottomAction(
+                        icon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+                        label = stringResource(R.string.edit_page),
+                        enabled = currentPage != null,
+                        onClick = { currentPage?.let(onEditPage) }
+                    )
+                }
+            }
         }
     ) { padding ->
         if (uiState.isLoading) {
@@ -148,7 +404,7 @@ fun DocumentViewerScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    "Nessuna pagina in questo documento.",
+                    stringResource(R.string.no_pages),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -163,53 +419,201 @@ fun DocumentViewerScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp)
             ) {
                 itemsIndexed(uiState.pages, key = { _, page -> page.id }) { index, page ->
+                    val overlay = overlays[index]
                     ViewerPage(
                         page = page,
                         pageNumber = index + 1,
-                        totalPages = uiState.pages.size
+                        totalPages = uiState.pages.size,
+                        signatureBitmap = signatureBitmap,
+                        signatureOverlay = overlay?.signature,
+                        signatureEditing = overlay?.signatureEditing == true,
+                        textOverlay = overlay?.text,
+                        textEditing = overlay?.textEditing == true,
+                        onSignatureTransform = {
+                            updateOverlay(index) { copy(signature = signature?.copy(transform = it)) }
+                        },
+                        onTextTransform = {
+                            updateOverlay(index) { copy(text = text?.copy(transform = it)) }
+                        }
                     )
                 }
             }
         }
     }
+
+    if (showTextDialog && currentPage != null) {
+        AlertDialog(
+            onDismissRequest = { showTextDialog = false },
+            title = {
+                Text(
+                    stringResource(
+                        if (currentOverlay?.text != null) R.string.edit_text else R.string.add_text
+                    )
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = textDraft,
+                        onValueChange = { textDraft = it },
+                        label = { Text(stringResource(R.string.text_placeholder)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = textColorDraft == android.graphics.Color.BLACK,
+                            onClick = { textColorDraft = android.graphics.Color.BLACK },
+                            label = { Text(stringResource(R.string.black)) }
+                        )
+                        FilterChip(
+                            selected = textColorDraft == android.graphics.Color.parseColor("#1B2A6B"),
+                            onClick = { textColorDraft = android.graphics.Color.parseColor("#1B2A6B") },
+                            label = { Text(stringResource(R.string.dark_blue)) }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val page = currentPage
+                    val trimmed = textDraft.trim()
+                    showTextDialog = false
+                    if (page != null && trimmed.isNotBlank()) {
+                        updateOverlay(currentPageIndex) {
+                            copy(
+                                text = TextOverlay(
+                                    text = trimmed,
+                                    color = textColorDraft,
+                                    transform = text?.transform
+                                        ?: OverlayTransform(centerX = 0.5f, centerY = 0.9f, scale = 0.04f)
+                                ),
+                                textEditing = true
+                            )
+                        }
+                    }
+                }) { Text(stringResource(R.string.insert)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTextDialog = false }) { Text(stringResource(R.string.cancel)) }
+            }
+        )
+    }
+
+    if (showGestureHint) {
+        AlertDialog(
+            onDismissRequest = { showGestureHint = false },
+            title = { Text(stringResource(R.string.signature_gesture_hint_title)) },
+            text = { Text(stringResource(R.string.signature_gesture_hint_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showGestureHint = false
+                    context.getSharedPreferences(
+                        FolioApplication.PREFS_NAME, android.content.Context.MODE_PRIVATE
+                    ).edit()
+                        .putBoolean(FolioApplication.PREF_SIGNATURE_GESTURE_HINT, true)
+                        .apply()
+                }) { Text(stringResource(R.string.got_it)) }
+            }
+        )
+    }
 }
 
 @Composable
-private fun ViewerPage(page: PageEntity, pageNumber: Int, totalPages: Int) {
+private fun RowScope.ViewerBottomAction(
+    icon: @Composable () -> Unit,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.weight(1f).fillMaxHeight().padding(horizontal = 2.dp),
+        contentPadding = PaddingValues(0.dp)
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            icon()
+            Spacer(Modifier.height(4.dp))
+            Text(
+                label,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+private fun ViewerPage(
+    page: PageEntity,
+    pageNumber: Int,
+    totalPages: Int,
+    signatureBitmap: Bitmap?,
+    signatureOverlay: SignatureOverlay?,
+    signatureEditing: Boolean,
+    textOverlay: TextOverlay?,
+    textEditing: Boolean,
+    onSignatureTransform: (OverlayTransform) -> Unit,
+    onTextTransform: (OverlayTransform) -> Unit
+) {
     var bitmap by remember(page.id) { mutableStateOf<Bitmap?>(null) }
     var loadFailed by remember(page.id) { mutableStateOf(false) }
     val context = LocalContext.current
 
-    LaunchedEffect(page.id, page.processedPath) {
+    // Percorsi persistiti possono essere relativi a filesDir.
+    val pageFile = if (File(page.processedPath).isAbsolute) {
+        File(page.processedPath)
+    } else {
+        File(context.filesDir, page.processedPath)
+    }
+    // Chiave cache: lastModified del file su disco. Dopo un flatten il
+    // file viene sostituito (nuovo timestamp) e la bitmap si ricarica
+    // anche se processedPath resta identico e la composizione sopravvive.
+    val pageFileStamp = pageFile.lastModified()
+
+    LaunchedEffect(page.id, page.processedPath, pageFileStamp) {
         bitmap = null
         loadFailed = false
-        // Percorsi persistiti possono essere relativi a filesDir.
-        val file = if (File(page.processedPath).isAbsolute) {
-            File(page.processedPath)
-        } else {
-            File(context.filesDir, page.processedPath)
-        }
         bitmap = withContext(Dispatchers.IO) {
-            ImageProcessor.decodeSampledBitmapFromFile(file, 1600)
+            ImageProcessor.decodeSampledBitmapFromFile(pageFile, 1600)
         }
         if (bitmap == null) loadFailed = true
     }
 
-    val aspect = if (page.widthPx > 0 && page.heightPx > 0) {
-        page.widthPx.toFloat() / page.heightPx.toFloat()
-    } else {
-        0.72f
+    // Aspect dalla bitmap caricata (fonte di verita'): se il Box avesse
+    // un altro aspect, l'Image con ContentScale.Fit lascerebbe bande e
+    // le coordinate normalizzate dell'overlay non corrisponderebbero
+    // piu' alla pagina nel flatten.
+    val loadedBitmap = bitmap
+    val aspect = when {
+        loadedBitmap != null -> loadedBitmap.width.toFloat() / loadedBitmap.height
+        page.widthPx > 0 && page.heightPx > 0 -> page.widthPx.toFloat() / page.heightPx.toFloat()
+        else -> 0.72f
     }
 
     Column {
         ZoomableImage(
             bitmap = bitmap,
             aspectRatio = aspect,
-            contentDescription = "Pagina $pageNumber di $totalPages"
+            contentDescription = stringResource(R.string.page_indicator, pageNumber, totalPages),
+            signatureBitmap = signatureBitmap,
+            signatureOverlay = signatureOverlay,
+            signatureEditing = signatureEditing,
+            textOverlay = textOverlay,
+            textEditing = textEditing,
+            onSignatureTransform = onSignatureTransform,
+            onTextTransform = onTextTransform
         )
         if (loadFailed) {
             Text(
-                "Impossibile caricare la pagina $pageNumber.",
+                stringResource(R.string.page_unavailable, pageNumber),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
                 modifier = Modifier.padding(top = 8.dp)
@@ -222,80 +626,93 @@ private fun ViewerPage(page: PageEntity, pageNumber: Int, totalPages: Int) {
 private fun ZoomableImage(
     bitmap: Bitmap?,
     aspectRatio: Float,
-    contentDescription: String
+    contentDescription: String,
+    signatureBitmap: Bitmap? = null,
+    signatureOverlay: SignatureOverlay? = null,
+    signatureEditing: Boolean = false,
+    textOverlay: TextOverlay? = null,
+    textEditing: Boolean = false,
+    onSignatureTransform: (OverlayTransform) -> Unit = {},
+    onTextTransform: (OverlayTransform) -> Unit = {}
 ) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offsetX by remember { mutableFloatStateOf(0f) }
     var offsetY by remember { mutableFloatStateOf(0f) }
+    val overlayEditing = signatureEditing || textEditing
 
     Box(
         Modifier
             .fillMaxWidth()
             .aspectRatio(aspectRatio)
             .clip(RoundedCornerShape(12.dp))
-            // Gesture personalizzata (PRIMA del tap detector, cosi' i tap
-            // senza movimento restano non-consumati e il doppio tap sotto
-            // continua a funzionare anche a zoom attivo):
-            // - 1 dito a scale <= 1.01f: NON consuma nulla -> il
-            //   LazyColumn puo' scorrere tra le pagine liberamente.
-            // - 2+ dita: pinch-to-zoom (consuma), offset clamping.
-            // - 1 dito a scale > 1.01f: pan (consuma), offset clamping.
-            // - ritorno a 1x: offsetX/offsetY azzerati.
-            .pointerInput(Unit) {
-                fun clampOffset(x: Float, y: Float) {
-                    val maxX = (size.width * (scale - 1f) / 2f).coerceAtLeast(0f)
-                    val maxY = (size.height * (scale - 1f) / 2f).coerceAtLeast(0f)
-                    offsetX = x.coerceIn(-maxX, maxX)
-                    offsetY = y.coerceIn(-maxY, maxY)
-                }
-                awaitEachGesture {
-                    // requireUnconsumed = false: il tap detector interno
-                    // puo' aver consumato il down, la gesture va comunque vista.
-                    awaitFirstDown(requireUnconsumed = false)
-                    var previousCentroid: Offset? = null
-                    var previousDistance = 0f
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val pressed = event.changes.filter { it.pressed }
-                        if (pressed.isEmpty()) break
-                        if (pressed.size >= 2) {
-                            val centroid = Offset(
-                                pressed.fold(0f) { acc, c -> acc + c.position.x } / pressed.size,
-                                pressed.fold(0f) { acc, c -> acc + c.position.y } / pressed.size
-                            )
-                            val distance = (pressed[0].position - pressed[1].position).getDistance()
-                            val prevCentroid = previousCentroid
-                            if (prevCentroid != null && previousDistance > 0f) {
-                                val newScale = (scale * (distance / previousDistance))
-                                    .coerceIn(1f, 5f)
-                                scale = newScale
-                                if (scale <= 1.01f) {
-                                    scale = 1f
-                                    offsetX = 0f
-                                    offsetY = 0f
-                                } else {
-                                    clampOffset(
-                                        offsetX + (centroid.x - prevCentroid.x),
-                                        offsetY + (centroid.y - prevCentroid.y)
-                                    )
+            .then(
+                if (overlayEditing) Modifier else Modifier.pointerInput(Unit) {
+                    // Gesture personalizzata (PRIMA del tap detector, cosi'
+                    // i tap senza movimento restano non-consumati e il
+                    // doppio tap sotto continua a funzionare anche a zoom
+                    // attivo):
+                    // - 1 dito a scale <= 1.01f: NON consuma nulla -> il
+                    //   LazyColumn puo' scorrere tra le pagine liberamente.
+                    // - 2+ dita: pinch-to-zoom (consuma), offset clamping.
+                    // - 1 dito a scale > 1.01f: pan (consuma), offset clamping.
+                    // - ritorno a 1x: offsetX/offsetY azzerati.
+                    // In modifica overlay il pinch/drag e' dell'overlay
+                    // (Canvas interno), qui non si installa nulla.
+                    fun clampOffset(x: Float, y: Float) {
+                        val maxX = (size.width * (scale - 1f) / 2f).coerceAtLeast(0f)
+                        val maxY = (size.height * (scale - 1f) / 2f).coerceAtLeast(0f)
+                        offsetX = x.coerceIn(-maxX, maxX)
+                        offsetY = y.coerceIn(-maxY, maxY)
+                    }
+                    awaitEachGesture {
+                        // requireUnconsumed = false: il tap detector interno
+                        // puo' aver consumato il down, la gesture va comunque vista.
+                        awaitFirstDown(requireUnconsumed = false)
+                        var previousCentroid: Offset? = null
+                        var previousDistance = 0f
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.isEmpty()) break
+                            if (pressed.size >= 2) {
+                                val centroid = Offset(
+                                    pressed.fold(0f) { acc, c -> acc + c.position.x } / pressed.size,
+                                    pressed.fold(0f) { acc, c -> acc + c.position.y } / pressed.size
+                                )
+                                val distance = (pressed[0].position - pressed[1].position).getDistance()
+                                val prevCentroid = previousCentroid
+                                if (prevCentroid != null && previousDistance > 0f) {
+                                    val newScale = (scale * (distance / previousDistance))
+                                        .coerceIn(1f, 5f)
+                                    scale = newScale
+                                    if (scale <= 1.01f) {
+                                        scale = 1f
+                                        offsetX = 0f
+                                        offsetY = 0f
+                                    } else {
+                                        clampOffset(
+                                            offsetX + (centroid.x - prevCentroid.x),
+                                            offsetY + (centroid.y - prevCentroid.y)
+                                        )
+                                    }
                                 }
+                                previousCentroid = centroid
+                                previousDistance = distance
+                                event.changes.forEach { it.consume() }
+                            } else {
+                                val change: PointerInputChange = pressed.single()
+                                val dragDelta = change.position - change.previousPosition
+                                if (scale > 1.01f && dragDelta != Offset.Zero) {
+                                    clampOffset(offsetX + dragDelta.x, offsetY + dragDelta.y)
+                                    change.consume()
+                                }
+                                // A scale <= 1.01f niente consumo: lo scroll
+                                // verticale della LazyColumn prende il gesto.
                             }
-                            previousCentroid = centroid
-                            previousDistance = distance
-                            event.changes.forEach { it.consume() }
-                        } else {
-                            val change: PointerInputChange = pressed.single()
-                            val dragDelta = change.position - change.previousPosition
-                            if (scale > 1.01f && dragDelta != Offset.Zero) {
-                                clampOffset(offsetX + dragDelta.x, offsetY + dragDelta.y)
-                                change.consume()
-                            }
-                            // A scale <= 1.01f niente consumo: lo scroll
-                            // verticale della LazyColumn prende il gesto.
                         }
                     }
                 }
-            }
+            )
             .pointerInput(Unit) {
                 detectTapGestures(
                     onDoubleTap = {
@@ -319,14 +736,221 @@ private fun ZoomableImage(
     ) {
         val current = bitmap
         if (current != null) {
+            // FillBounds sicuro: l'aspectRatio del Box e' quello esatto
+            // della bitmap caricata (EXIF gia' applicato in decodifica),
+            // quindi nessuna banda vuota e nessun letterbox: il
+            // rettangolo del Box E' il rettangolo reale della pagina.
             Image(
                 bitmap = current.asImageBitmap(),
                 contentDescription = contentDescription,
-                contentScale = ContentScale.Fit,
+                contentScale = ContentScale.FillBounds,
+                modifier = Modifier.fillMaxSize()
+            )
+            // Overlay firma/testo nello stesso Box (stessa grafica
+            // scalata/pannata): le coordinate normalizzate sono quelle
+            // della pagina, identiche tra anteprima e flatten.
+            // Mai renderizzare l'overlay prima del caricamento: con
+            // l'aspect di fallback le coordinate sarebbero sbagliate.
+            ViewerPageOverlays(
+                signatureBitmap = signatureBitmap,
+                signatureOverlay = signatureOverlay,
+                signatureEditing = signatureEditing,
+                textOverlay = textOverlay,
+                textEditing = textEditing,
+                onSignatureTransform = onSignatureTransform,
+                onTextTransform = onTextTransform,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
             CircularProgressIndicator()
         }
     }
+}
+
+/**
+ * Firma/testo sopra la pagina visualizzata.
+ *
+ * La FIRMA e' un UNICO `Box` condiviso: immagine, bordo tratteggiato e
+ * maniglie vivono dentro lo stesso contenitore (offset/size/rotazione
+ * sul Box), quindi sono matematicamente impossibilitati a scollarsi
+ * durante drag, pinch o rotazione. Le dimensioni partono dall'aspect
+ * ratio reale di `signature.png` (larghezza = [OverlayTransform.scale]
+ * della larghezza pagina, altezza = larghezza / aspect, min 48.dp) e
+ * il centro e' (centerX, centerY) normalizzato sulla pagina: lo stesso
+ * modello normalizzato usato da `OverlayRenderer.flatten`, cosi' il
+ * flatten su `Finito` coincide con l'anteprima. Il testo usa la stessa
+ * cornice: un Canvas sul contenitore con le stesse coordinate.
+ *
+ * `detectTransformGestures` sposta (drag), ridimensiona (pinch) e ruota
+ * (2 dita); fuori modifica non intercetta i tocchi.
+ */
+@Composable
+private fun ViewerPageOverlays(
+    signatureBitmap: Bitmap?,
+    signatureOverlay: SignatureOverlay?,
+    signatureEditing: Boolean,
+    textOverlay: TextOverlay?,
+    textEditing: Boolean,
+    onSignatureTransform: (OverlayTransform) -> Unit,
+    onTextTransform: (OverlayTransform) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (signatureOverlay == null && textOverlay == null) return
+    val density = LocalDensity.current
+    val sigOverlayState = rememberUpdatedState(signatureOverlay)
+    val sigEditingState = rememberUpdatedState(signatureEditing)
+    val textOverlayState = rememberUpdatedState(textOverlay)
+    val textEditingState = rememberUpdatedState(textEditing)
+    val sigCallback = rememberUpdatedState(onSignatureTransform)
+    val textCallback = rememberUpdatedState(onTextTransform)
+    val primaryColor = MaterialTheme.colorScheme.primary
+
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier) {
+        val containerWpx = with(density) { maxWidth.toPx() }
+        val containerHpx = with(density) { maxHeight.toPx() }
+        Box(
+            Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, pan, zoom, rotation ->
+                        val sig = sigOverlayState.value
+                        if (sigEditingState.value && sig != null) {
+                            var t = sig.transform
+                            t = t.movedBy(pan.x / size.width, pan.y / size.height)
+                            t = t.scaledBy(zoom, 0.05f, 1.0f)
+                            t = t.rotatedBy(rotation)
+                            sigCallback.value(t)
+                        } else if (textEditingState.value) {
+                            val text = textOverlayState.value ?: return@detectTransformGestures
+                            var t = text.transform
+                            t = t.movedBy(pan.x / size.width, pan.y / size.height)
+                            t = t.scaledBy(zoom, 0.01f, 0.15f)
+                            t = t.rotatedBy(rotation)
+                            textCallback.value(t)
+                        }
+                    }
+                }
+        ) {
+            if (signatureBitmap != null && signatureOverlay != null) {
+                val t = signatureOverlay.transform
+                val aspect = signatureBitmap.width.toFloat() / signatureBitmap.height
+                val boxWidthPx = t.scale * containerWpx
+                // Altezza strettamente da aspect ratio: nessun clamp min,
+                // altrimenti l'anteprima sarebbe piu' alta della firma fusa
+                // (che usa sempre larghezza/aspect).
+                val boxHeightPx = boxWidthPx / aspect
+                val offsetX = t.centerX * containerWpx - boxWidthPx / 2f
+                val offsetY = t.centerY * containerHpx - boxHeightPx / 2f
+                Box(
+                    Modifier
+                        .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
+                        .size(
+                            width = with(density) { boxWidthPx.toDp() },
+                            height = with(density) { boxHeightPx.toDp() }
+                        )
+                        .graphicsLayer {
+                            rotationZ = t.rotationDegrees
+                            transformOrigin = androidx.compose.ui.graphics.TransformOrigin.Center
+                        }
+                ) {
+                    Image(
+                        bitmap = signatureBitmap.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    if (signatureEditing) {
+                        Canvas(Modifier.fillMaxSize()) {
+                            drawRect(
+                                color = primaryColor,
+                                topLeft = Offset.Zero,
+                                size = Size(size.width, size.height),
+                                style = Stroke(width = 2f, pathEffect = PathEffect.dashPathEffect(
+                                    floatArrayOf(10f, 6f), 0f
+                                ))
+                            )
+                        }
+                        SignatureHandle(Modifier.align(Alignment.TopStart))
+                        SignatureHandle(Modifier.align(Alignment.TopEnd))
+                        SignatureHandle(Modifier.align(Alignment.BottomStart))
+                        SignatureHandle(Modifier.align(Alignment.BottomEnd))
+                    }
+                }
+            }
+            if (textOverlay != null) {
+                val t = textOverlay.transform
+                Canvas(Modifier.fillMaxSize()) {
+                    val fontSize = t.scale * size.height
+                    val paint = android.graphics.Paint().apply {
+                        color = textOverlay.color
+                        textSize = fontSize
+                        typeface = android.graphics.Typeface.DEFAULT_BOLD
+                        textAlign = android.graphics.Paint.Align.CENTER
+                        isAntiAlias = true
+                    }
+                    val center = Offset(t.centerX * size.width, t.centerY * size.height)
+                    drawContext.canvas.nativeCanvas.save()
+                    drawContext.canvas.nativeCanvas.translate(center.x, center.y)
+                    drawContext.canvas.nativeCanvas.rotate(t.rotationDegrees)
+                    drawContext.canvas.nativeCanvas.drawText(textOverlay.text, 0f, fontSize * 0.35f, paint)
+                    if (textEditing) {
+                        val w = paint.measureText(textOverlay.text)
+                        drawContext.canvas.nativeCanvas.drawRect(
+                            android.graphics.RectF(-w / 2f, -fontSize * 0.7f, w / 2f, fontSize * 0.7f),
+                            android.graphics.Paint().apply {
+                                color = primaryColor.toArgb()
+                                style = android.graphics.Paint.Style.STROKE
+                                strokeWidth = 2f
+                                pathEffect = android.graphics.DashPathEffect(
+                                    floatArrayOf(10f, 6f), 0f
+                                )
+                            }
+                        )
+                    }
+                    drawContext.canvas.nativeCanvas.restore()
+                }
+            }
+        }
+    }
+}
+
+/** Rettangolo visibile di un elemento LazyColumn, in coordinate pure (testabile su JVM). */
+internal data class VisibleItemRect(val index: Int, val offset: Int, val size: Int) {
+    /** Porzione in pixel visibile nel viewport (offset negativo = tagliato in alto). */
+    fun visiblePixels(viewportHeight: Int): Int =
+        (minOf(offset + size, viewportHeight) - maxOf(offset, 0)).coerceAtLeast(0)
+
+    /** Frazione visibile rispetto alla dimensione totale dell'elemento. */
+    fun visibleFraction(viewportHeight: Int): Float =
+        if (size <= 0) 0f else visiblePixels(viewportHeight).toFloat() / size.toFloat()
+}
+
+/**
+ * Pagina "corrente" per la barra inferiore: la prima (in alto) con
+ * almeno la meta' del corpo visibile; se nessuna la supera, quella
+ * con la porzione visibile piu' grande; altrimenti [fallback].
+ * La regola "piu' visibile in pixel" sceglieva sempre la pagina di
+ * sotto quando due pagine piccole stavano insieme sullo schermo.
+ */
+internal fun currentPageIndex(
+    visible: List<VisibleItemRect>,
+    viewportHeight: Int,
+    fallback: Int
+): Int {
+    if (visible.isEmpty()) return fallback
+    return visible.firstOrNull { it.visibleFraction(viewportHeight) >= 0.5f }?.index
+        ?: visible.maxByOrNull { it.visiblePixels(viewportHeight) }?.index
+        ?: fallback
+}
+
+/** Maniglia circolare agli angoli del Box firma, dentro lo stesso Box. */
+@Composable
+private fun SignatureHandle(modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .size(20.dp)
+            .clip(CircleShape)
+            .background(Color.White)
+            .border(3.dp, MaterialTheme.colorScheme.primary, CircleShape)
+    )
 }

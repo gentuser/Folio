@@ -12,9 +12,42 @@ class PdfExporterTest {
 
     @Test
     fun `quality profiles cap long side and JPEG quality`() {
-        assertEquals(60 to 1280, PdfQuality.LIGHT.jpegQuality to PdfQuality.LIGHT.maxDimension)
-        assertEquals(78 to 2000, PdfQuality.MEDIUM.jpegQuality to PdfQuality.MEDIUM.maxDimension)
-        assertEquals(90 to 2800, PdfQuality.ORIGINAL.jpegQuality to PdfQuality.ORIGINAL.maxDimension)
+        assertEquals(50 to 1100, PdfQuality.LOW.jpegQuality to PdfQuality.LOW.maxDimension)
+        assertEquals(65 to 1450, PdfQuality.MEDIUM_LOW.jpegQuality to PdfQuality.MEDIUM_LOW.maxDimension)
+        assertEquals(75 to 1850, PdfQuality.MEDIUM.jpegQuality to PdfQuality.MEDIUM.maxDimension)
+        assertEquals(84 to 2300, PdfQuality.MEDIUM_HIGH.jpegQuality to PdfQuality.MEDIUM_HIGH.maxDimension)
+        assertEquals(92 to 2800, PdfQuality.HIGH.jpegQuality to PdfQuality.HIGH.maxDimension)
+        assertEquals(5, PdfQuality.values().size)
+        assertTrue(PdfQuality.values().asList().windowed(2).all { (a, b) ->
+            a.jpegQuality < b.jpegQuality && a.maxDimension < b.maxDimension
+        })
+    }
+
+    @Test
+    fun `quality fromIndex clamps to the five slider stops`() {
+        assertEquals(PdfQuality.LOW, PdfQuality.fromIndex(0))
+        assertEquals(PdfQuality.MEDIUM, PdfQuality.fromIndex(2))
+        assertEquals(PdfQuality.HIGH, PdfQuality.fromIndex(4))
+        assertEquals(PdfQuality.LOW, PdfQuality.fromIndex(-1))
+        assertEquals(PdfQuality.HIGH, PdfQuality.fromIndex(99))
+    }
+
+    @Test
+    fun `quality fromLegacy maps old LIGHT MEDIUM ORIGINAL names`() {
+        assertEquals(PdfQuality.LOW, PdfQuality.fromLegacy("LIGHT"))
+        assertEquals(PdfQuality.MEDIUM, PdfQuality.fromLegacy("MEDIUM"))
+        assertEquals(PdfQuality.HIGH, PdfQuality.fromLegacy("ORIGINAL"))
+        assertEquals(PdfQuality.MEDIUM, PdfQuality.fromLegacy("unknown"))
+        assertEquals(PdfQuality.MEDIUM, PdfQuality.fromLegacy(null))
+    }
+
+    @Test
+    fun `quality formatEstimate uses KB below 1MB and MB with one decimal above`() {
+        assertEquals("85 KB", PdfQuality.formatEstimate(85L * 1024))
+        assertEquals("420 KB", PdfQuality.formatEstimate(420L * 1024))
+        assertEquals("1.0 MB", PdfQuality.formatEstimate(1024L * 1024))
+        assertEquals("1.3 MB", PdfQuality.formatEstimate((1.25 * 1024 * 1024).toLong()))
+        assertEquals(780L * 1024, PdfQuality.MEDIUM.estimatedSizeBytes(3))
     }
 
     @Test

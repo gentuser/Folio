@@ -1,12 +1,16 @@
 package io.github.gentuser.folio.ui.screens
 
 import android.app.Application
+import io.github.gentuser.folio.R
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import io.github.gentuser.folio.data.repository.DocumentRepository
 import io.github.gentuser.folio.domain.ImportManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -17,7 +21,8 @@ data class SettingsUiState(
     val isLoading: Boolean = true,
     val basePath: String = "",
     val workspaces: List<DocumentRepository.WorkspaceStat> = emptyList(),
-    val statusMessage: String? = null
+    val statusMessage: String? = null,
+    val hasSignature: Boolean = false
 )
 
 /** Avanzamento importazione in corso: null quando non attiva. */
@@ -49,11 +54,12 @@ class SettingsViewModel(
                         isLoading = false,
                         basePath = repository.workspacesBasePath(),
                         workspaces = stats,
+                        hasSignature = repository.hasSignature(),
                         statusMessage = if (keepStatus) it.statusMessage else null
                     )
                 }
             }.onFailure {
-                _uiState.update { it.copy(isLoading = false, statusMessage = "Impossibile leggere le aree di lavoro") }
+                _uiState.update { it.copy(isLoading = false, statusMessage = application.getString(R.string.cannot_read_workspaces)) }
             }
         }
     }
@@ -62,12 +68,12 @@ class SettingsViewModel(
         viewModelScope.launch {
             when (val result = runCatching { repository.createWorkspace(name) }.getOrNull()) {
                 is DocumentRepository.WorkspaceResult.Success -> {
-                    _uiState.update { it.copy(statusMessage = "Area di lavoro \"${result.workspace.displayName}\" creata") }
+                    _uiState.update { it.copy(statusMessage = application.getString(R.string.workspace_created, result.workspace.displayName)) }
                     refresh()
                 }
                 is DocumentRepository.WorkspaceResult.Error ->
-                    _uiState.update { it.copy(statusMessage = result.message) }
-                null -> _uiState.update { it.copy(statusMessage = "Creazione area di lavoro non riuscita") }
+                    _uiState.update { it.copy(statusMessage = application.getString(result.messageRes)) }
+                null -> _uiState.update { it.copy(statusMessage = application.getString(R.string.workspace_create_failed)) }
             }
         }
     }
@@ -76,12 +82,12 @@ class SettingsViewModel(
         viewModelScope.launch {
             when (val result = runCatching { repository.renameWorkspace(workspaceId, name) }.getOrNull()) {
                 is DocumentRepository.WorkspaceResult.Success -> {
-                    _uiState.update { it.copy(statusMessage = "Area di lavoro rinominata") }
+                    _uiState.update { it.copy(statusMessage = application.getString(R.string.workspace_renamed)) }
                     refresh()
                 }
                 is DocumentRepository.WorkspaceResult.Error ->
-                    _uiState.update { it.copy(statusMessage = result.message) }
-                null -> _uiState.update { it.copy(statusMessage = "Impossibile rinominare la cartella.") }
+                    _uiState.update { it.copy(statusMessage = application.getString(result.messageRes)) }
+                null -> _uiState.update { it.copy(statusMessage = application.getString(R.string.rename_folder_failed)) }
             }
         }
     }
@@ -96,7 +102,7 @@ class SettingsViewModel(
                 }
             }.getOrElse {
                 _importProgress.value = null
-                _uiState.update { it.copy(statusMessage = "Importazione non riuscita") }
+                _uiState.update { it.copy(statusMessage = application.getString(R.string.import_failed)) }
                 return@launch
             }
             _importProgress.value = null
@@ -104,12 +110,72 @@ class SettingsViewModel(
             _uiState.update {
                 it.copy(
                     statusMessage = buildString {
-                        append("Importati ${result.imported} documenti")
+                        append(application.getString(R.string.imported_summary, result.imported))
                         if (result.skipped > 0) {
-                            append(" (${result.skipped} saltati perché già presenti)")
+                            append(" (")
+                            append(application.getString(R.string.imported_skipped, result.skipped))
+                            append(")")
                         }
-                        if (result.failed > 0) append(", ${result.failed} non importati")
+                        if (result.failed > 0) {
+                            append(", ")
+                            append(application.getString(R.string.imported_failed, result.failed))
+                        }
                     }
+                )
+            }
+        }
+    }
+
+    /**
+     * Copia l'immagine firma scelta dal picker in un file pending e lo
+     * restituisce: l'elaborazione (ritaglio + filtro + PNG trasparente)
+     * avviene in CropAndEnhanceScreen in modalita' firma. Null se la
+     * copia fallisce.
+     */
+    suspend fun copySignatureImport(uri: Uri): File? {
+        val temp = repository.newPendingFile("jpg")
+        val copied = withContext(Dispatchers.IO) {
+            runCatching {
+                application.contentResolver.openInputStream(uri)?.use { input ->
+                    temp.outputStream().use { output -> input.copyTo(output) }
+                } ?: error(application.getString(R.string.cannot_read_image))
+            }.isSuccess
+        }
+        return if (copied) temp else {
+            withContext(Dispatchers.IO) { temp.delete() }
+            null
+        }
+    }
+
+    /** File della firma salvata (`signature.png`), null se assente. */
+    fun signatureFile(): File? = repository.signatureFile().takeIf { it.exists() }
+
+    /** Copia `signature.png` (sfondo trasparente) nella destinazione SAF scelta. */
+    fun exportSignature(uri: Uri) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    application.contentResolver.openOutputStream(uri)?.use { out ->
+                        repository.signatureFile().inputStream().use { it.copyTo(out) }
+                    } ?: error("no output stream")
+                }.isSuccess
+            }
+            _uiState.update {
+                it.copy(
+                    statusMessage = if (ok) application.getString(R.string.signature_exported)
+                    else application.getString(R.string.signature_export_failed)
+                )
+            }
+        }
+    }
+
+    fun deleteSignature() {
+        viewModelScope.launch {
+            val deleted = withContext(Dispatchers.IO) { repository.deleteSignature() }
+            _uiState.update {
+                it.copy(
+                    hasSignature = !deleted,
+                    statusMessage = if (deleted) application.getString(R.string.signature_deleted) else application.getString(R.string.signature_delete_failed)
                 )
             }
         }
@@ -124,15 +190,15 @@ class SettingsViewModel(
                 _uiState.update {
                     it.copy(
                         statusMessage = if (moveToGenerale) {
-                            "Documenti spostati in Generale ed area eliminata."
+                            application.getString(R.string.documents_moved)
                         } else {
-                            "Area di lavoro e documenti eliminati."
+                            application.getString(R.string.workspaces_and_documents_deleted)
                         }
                     )
                 }
                 refresh()
             } else {
-                _uiState.update { it.copy(statusMessage = "Eliminazione area di lavoro non riuscita") }
+                _uiState.update { it.copy(statusMessage = application.getString(R.string.workspace_delete_failed)) }
             }
         }
     }

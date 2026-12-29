@@ -6,6 +6,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.util.Log
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
@@ -97,6 +98,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import io.github.gentuser.folio.data.repository.DocumentRepository
+import io.github.gentuser.folio.ui.components.dimensionsRes
+import io.github.gentuser.folio.ui.components.firstLabelRes
+import io.github.gentuser.folio.ui.components.labelRes
+import io.github.gentuser.folio.ui.components.pluralStringResource
+import io.github.gentuser.folio.ui.components.secondLabelRes
 import kotlinx.coroutines.delay
 import java.io.File
 import java.util.concurrent.ExecutorService
@@ -119,7 +125,11 @@ fun CameraScreen(
     onBack: () -> Unit,
     repository: DocumentRepository,
     viewModel: CameraViewModel,
-    scanSessionViewModel: ScanSessionViewModel
+    scanSessionViewModel: ScanSessionViewModel,
+    /** Aperta da "+ Pagina" del crop: Fine/Indietro tornano al crop, non alla Home. */
+    isAddingPage: Boolean = false,
+    /** Cattura firma da Impostazioni: cornice 3:1, scatto -> mailbox sessione. */
+    isSignatureCapture: Boolean = false
 ) {
     val context = LocalContext.current
     var hasPermission by remember {
@@ -150,7 +160,9 @@ fun CameraScreen(
         onBack = onBack,
         repository = repository,
         viewModel = viewModel,
-        scanSessionViewModel = scanSessionViewModel
+        scanSessionViewModel = scanSessionViewModel,
+        isAddingPage = isAddingPage,
+        isSignatureCapture = isSignatureCapture
     )
 }
 
@@ -158,10 +170,10 @@ fun CameraScreen(
 private fun CameraPermissionFallback(onRequestPermission: () -> Unit, onBack: () -> Unit) {
     Scaffold(topBar = {
         TopAppBar(
-            title = { Text("Fotocamera") },
+            title = { Text(stringResource(R.string.camera)) },
             navigationIcon = {
                 IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Indietro")
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
                 }
             }
         )
@@ -182,18 +194,17 @@ private fun CameraPermissionFallback(onRequestPermission: () -> Unit, onBack: ()
             )
             Spacer(Modifier.height(16.dp))
             Text(
-                "Permesso fotocamera richiesto",
+                stringResource(R.string.camera_permission_title),
                 style = MaterialTheme.typography.titleLarge
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                "Folio usa la fotocamera solo per scansionare documenti. " +
-                    "Le immagini restano sul tuo dispositivo.",
+                stringResource(R.string.camera_permission_text),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.height(24.dp))
-            Button(onClick = onRequestPermission) { Text("Concedi il permesso") }
+            Button(onClick = onRequestPermission) { Text(stringResource(R.string.grant_camera_permission)) }
         }
     }
 }
@@ -206,9 +217,17 @@ private fun CameraScreenContent(
     onBack: () -> Unit,
     repository: DocumentRepository,
     viewModel: CameraViewModel,
-    scanSessionViewModel: ScanSessionViewModel
+    scanSessionViewModel: ScanSessionViewModel,
+    isAddingPage: Boolean = false,
+    isSignatureCapture: Boolean = false
 ) {
     val context = LocalContext.current
+
+    // Errori localizzati catturati qui (stringResource non è
+    // utilizzabile dentro callback non-composable).
+    val cameraError = stringResource(R.string.camera_error)
+    val cameraOpenError = stringResource(R.string.camera_open_error)
+    val cannotReadImage = stringResource(R.string.cannot_read_image)
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val batchFiles by viewModel.batchFiles.collectAsState()
@@ -223,6 +242,19 @@ private fun CameraScreenContent(
     val isFlashOn by viewModel.isFlashOn.collectAsState()
     // Preset cornice guida in modalita' Documento: A4 Vert. di default.
     var guideFormat by remember { mutableStateOf(io.github.gentuser.folio.data.model.PageFormat.A4_PORTRAIT) }
+
+    // "+ Pagina": la fotocamera si apre pronta in modalita' Documento e
+    // Indietro annulla l'aggiunta senza toccare le pagine gia' salvate
+    // in memoria (popBackStack verso il crop, mai verso la Home).
+    LaunchedEffect(isAddingPage) {
+        if (isAddingPage) scanSessionViewModel.setIdCardType(IdDocumentType.GENERALE)
+    }
+    // Cattura firma: sempre modalita' documento, cornice 3:1 stretta.
+    LaunchedEffect(isSignatureCapture) {
+        if (isSignatureCapture) scanSessionViewModel.setIdCardType(IdDocumentType.GENERALE)
+    }
+    BackHandler(enabled = isAddingPage) { onBack() }
+
     var isBinding by remember { mutableStateOf(true) }
     var camera by remember { mutableStateOf<Camera?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -252,6 +284,29 @@ private fun CameraScreenContent(
                         if (idCardFrontFile == null) scanSessionViewModel.setIdCardFrontFile(file)
                         else if (idCardBackFile == null) scanSessionViewModel.setIdCardBackFile(file)
                     } else {
+                        if (isSignatureCapture) {
+                            // Cornice firma (3:1) vista durante lo scatto,
+                            // in frazioni del preview: l'editor in modalita'
+                            // firma parte con i vertici esattamente qui.
+                            // (lastPreviewSize: previewSize non e' ancora
+                            // dichiarata a questo punto del composable.)
+                            val (previewW, previewH) =
+                                scanSessionViewModel.lastPreviewSize.value ?: (0 to 0)
+                            if (previewW > 0 && previewH > 0) {
+                                val guide = io.github.gentuser.folio.data.model.ScanGeometry
+                                    .guideRectForAspect(
+                                        previewW.toFloat(), previewH.toFloat(), 3f
+                                    )
+                                scanSessionViewModel.setLastSignatureGuideRect(
+                                    io.github.gentuser.folio.data.model.ScanGeometry.NormalizedRect(
+                                        left = guide.left / previewW,
+                                        top = guide.top / previewH,
+                                        right = guide.right / previewW,
+                                        bottom = guide.bottom / previewH
+                                    )
+                                )
+                            }
+                        }
                         viewModel.addCapture(file)
                         onCapture(file, documentId)
                     }
@@ -259,7 +314,7 @@ private fun CameraScreenContent(
 
                 override fun onError(exception: ImageCaptureException) {
                     Log.e("CameraScreen", "Capture failed", exception)
-                    errorMessage = "Scatto non riuscito. Riprova."
+                    errorMessage = cameraError
                 }
             }
         )
@@ -286,9 +341,10 @@ private fun CameraScreenContent(
 
     // Registra il ratio della cornice documento scelto, perche' l'editor
     // parta con i vertici esattamente sulla guida vista durante lo scatto.
-    LaunchedEffect(previewSize, guideFormat, frontBackMode) {
+    LaunchedEffect(previewSize, guideFormat, frontBackMode, isSignatureCapture) {
         scanSessionViewModel.setLastGuideAspect(
-            if (!frontBackMode) guideFormat.aspectRatio else null
+            if (isSignatureCapture) 3f
+            else if (!frontBackMode) guideFormat.aspectRatio else null
         )
     }
 
@@ -321,7 +377,7 @@ private fun CameraScreenContent(
                 isBinding = false
             } catch (e: Exception) {
                 Log.e("CameraScreen", "Bind failed", e)
-                errorMessage = "Impossibile aprire la fotocamera."
+                errorMessage = cameraOpenError
                 isBinding = false
             }
         }, ContextCompat.getMainExecutor(context))
@@ -358,7 +414,7 @@ private fun CameraScreenContent(
                 fun cropToGuide(file: File): android.graphics.Bitmap {
                     val decoded = ImageProcessor.decodeSampledBitmapFromFile(
                         file, ImageProcessor.FULL_RES_MAX_DIMENSION
-                    ) ?: error("Impossibile leggere lo scatto")
+                    ) ?: error(cannotReadImage)
                     // 1) Ritaglio dritto sulla cornice guida con inset
                     //    di sicurezza 2,5%: il tavolo non entra mai.
                     val guideCorners = ScanGeometry.initialCropCorners(
@@ -413,17 +469,32 @@ private fun CameraScreenContent(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(if (documentId != null) "Aggiungi pagina" else "Nuova scansione") },
+                title = {
+                    Text(
+                        when {
+                            isSignatureCapture -> stringResource(R.string.scan_signature)
+                            documentId != null -> stringResource(R.string.add_page_title)
+                            else -> stringResource(R.string.new_scan)
+                        }
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Indietro")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
                     }
                 },
                 actions = {
+                    // "+ Pagina": Fine ben visibile in alto; torna al crop
+                    // con le pagine gia' accumulate (non alla Home).
+                    if (isAddingPage) {
+                        Button(onClick = onBack) {
+                            Text(stringResource(R.string.done))
+                        }
+                    }
                     IconButton(onClick = { viewModel.toggleFlash() }) {
                         Icon(
                             if (isFlashOn) Icons.Filled.FlashOn else Icons.Filled.FlashOff,
-                            contentDescription = "Flash"
+                            contentDescription = stringResource(R.string.flash)
                         )
                     }
                 }
@@ -467,7 +538,10 @@ private fun CameraScreenContent(
             if (frontBackMode && selectedIdType.aspectRatio != null) {
                 IdCardGuideOverlay(Modifier.fillMaxSize(), selectedIdType.aspectRatio)
             } else {
-                DocumentGuideOverlay(Modifier.fillMaxSize(), guideFormat.aspectRatio)
+                DocumentGuideOverlay(
+                    Modifier.fillMaxSize(),
+                    if (isSignatureCapture) 3f else guideFormat.aspectRatio
+                )
             }
 
             // Badge di istruzione del flusso guidato fronte -> retro.
@@ -490,10 +564,10 @@ private fun CameraScreenContent(
                         ) {
                             Text(
                                 if (selectedIdType.frontBack) {
-                                    if (idCardFrontFile == null) "Step 1/2 — Inquadra il ${selectedIdType.firstLabel}"
-                                    else "Step 2/2 — Inquadra il ${selectedIdType.secondLabel}"
+                                    if (idCardFrontFile == null) stringResource(R.string.step_1_of_2, stringResource(selectedIdType.firstLabelRes()))
+                                    else stringResource(R.string.step_2_of_2, stringResource(selectedIdType.secondLabelRes() ?: R.string.id_back))
                                 } else {
-                                    "Inquadra la ${selectedIdType.firstLabel}"
+                                    stringResource(R.string.frame_page)
                                 },
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -516,7 +590,8 @@ private fun CameraScreenContent(
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
                 // Selettore modalita': Documento (standard) o Fronte/Retro.
-                SingleChoiceSegmentedButtonRow(
+                // Cattura firma: solo shutter, niente selettori.
+                if (!isSignatureCapture) SingleChoiceSegmentedButtonRow(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 12.dp)
@@ -526,7 +601,7 @@ private fun CameraScreenContent(
                         onClick = { scanSessionViewModel.setIdCardType(IdDocumentType.GENERALE) },
                         selected = !frontBackMode,
                         modifier = Modifier.weight(1f)
-                    ) { Text("Documento") }
+                    ) { Text(stringResource(R.string.document_mode)) }
                     SegmentedButton(
                         shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
                         onClick = {
@@ -538,11 +613,11 @@ private fun CameraScreenContent(
                         },
                         selected = frontBackMode,
                         modifier = Modifier.weight(1f)
-                    ) { Text("Fronte / Retro") }
+                    ) { Text(stringResource(R.string.front_back_mode)) }
                 }
                 // Proporzioni della cornice guida (solo modalita' Documento):
                 // A4 Vert. di default, poi Orizz., Lettera e Libero.
-                if (!frontBackMode) {
+                if (!frontBackMode && !isSignatureCapture) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -581,9 +656,9 @@ private fun CameraScreenContent(
                                 onClick = { scanSessionViewModel.setIdCardType(type) },
                                 label = {
                                     Column {
-                                        Text(type.label)
+                                        Text(stringResource(type.labelRes()))
                                         Text(
-                                            type.dimensionsLabel,
+                                            stringResource(type.dimensionsRes()),
                                             style = MaterialTheme.typography.labelSmall
                                         )
                                     }
@@ -606,7 +681,7 @@ private fun CameraScreenContent(
                             shape = RoundedCornerShape(16.dp)
                         ) {
                             Text(
-                                "${pendingPages.size} ${if (pendingPages.size == 1) "pagina" else "pagine"} in memoria",
+                                pluralStringResource(R.plurals.in_memory, pendingPages.size, pendingPages.size),
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
@@ -628,7 +703,7 @@ private fun CameraScreenContent(
                             shape = RoundedCornerShape(16.dp)
                         ) {
                             Text(
-                                "${batchFiles.size} ${if (batchFiles.size == 1) "pagina catturata" else "pagine catturate"}",
+                                pluralStringResource(R.plurals.captured, batchFiles.size, batchFiles.size),
                                 style = MaterialTheme.typography.labelLarge,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                             )
@@ -643,13 +718,13 @@ private fun CameraScreenContent(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         CaptureSlot(
-                            label = selectedIdType.firstLabel,
+                            label = stringResource(selectedIdType.firstLabelRes()),
                             file = idCardFrontFile,
                             onClear = { scanSessionViewModel.setIdCardFrontFile(null) },
                             modifier = Modifier.weight(1f)
                         )
                         CaptureSlot(
-                            label = selectedIdType.secondLabel ?: "Retro",
+                            label = stringResource(selectedIdType.secondLabelRes() ?: R.string.id_back),
                             file = idCardBackFile,
                             onClear = { scanSessionViewModel.setIdCardBackFile(null) },
                             modifier = Modifier.weight(1f)
@@ -672,7 +747,7 @@ private fun CameraScreenContent(
                             .padding(bottom = 12.dp)
                     ) {
                         Text(
-                            "Genera foglio",
+                            stringResource(R.string.generate_sheet),
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis
@@ -707,14 +782,15 @@ private fun CameraScreenContent(
                     ) {
                         Icon(
                             Icons.Filled.PhotoCamera,
-                            contentDescription = "Scatta",
+                            contentDescription = stringResource(R.string.take_photo),
                             tint = androidx.compose.ui.graphics.Color.White,
                             modifier = Modifier.size(34.dp)
                         )
                     }
-                    if (frontBackMode) {
-                        // "Genera foglio" e' sopra: spacer simmetrico al
-                        // switch Auto, cosi' il tasto di scatto e' centrato.
+                    if (frontBackMode || isAddingPage || isSignatureCapture) {
+                        // A destra non c'e' "Avanti" (in aggiunta pagina c'e'
+                        // "Fine" in alto, in firma solo lo scatto): spacer
+                        // simmetrico, tasto di scatto perfettamente centrato.
                         Spacer(Modifier.weight(1f))
                     } else {
                         Button(
@@ -723,7 +799,7 @@ private fun CameraScreenContent(
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(
-                                "Avanti →",
+                                stringResource(R.string.next) + " →",
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis
@@ -774,7 +850,7 @@ private fun CaptureSlot(
                     .align(Alignment.TopEnd)
                     .size(28.dp)
             ) {
-                Icon(Icons.Filled.Close, contentDescription = "Rifai $label", modifier = Modifier.size(16.dp))
+                Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.redo_label, label), modifier = Modifier.size(16.dp))
             }
         }
     }

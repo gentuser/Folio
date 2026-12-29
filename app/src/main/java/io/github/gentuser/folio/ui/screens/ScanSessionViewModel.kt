@@ -106,6 +106,30 @@ class ScanSessionViewModel : ViewModel() {
         _lastComposedA4.value = value
     }
 
+    /**
+     * Cornice guida firma (3:1) vista in CameraScreen, in frazioni del
+     * preview: l'editor in modalita' firma parte con i vertici esattamente
+     * su questa cornice. Consumata (azzerata) da CropEnhanceViewModel.
+     */
+    private val _lastSignatureGuideRect = MutableStateFlow<ScanGeometry.NormalizedRect?>(null)
+    val lastSignatureGuideRect: StateFlow<ScanGeometry.NormalizedRect?> =
+        _lastSignatureGuideRect.asStateFlow()
+
+    fun setLastSignatureGuideRect(rect: ScanGeometry.NormalizedRect?) {
+        _lastSignatureGuideRect.value = rect
+    }
+
+    /**
+     * True dopo un salvataggio firma completato in editor: SettingsScreen
+     * lo raccoglie per mostrare la conferma e si azzera subito dopo.
+     */
+    private val _signatureSaved = MutableStateFlow(false)
+    val signatureSaved: StateFlow<Boolean> = _signatureSaved.asStateFlow()
+
+    fun setSignatureSaved(value: Boolean) {
+        _signatureSaved.value = value
+    }
+
     fun addPage(page: ScannedPage) {
         _pendingPages.update { it + page }
     }

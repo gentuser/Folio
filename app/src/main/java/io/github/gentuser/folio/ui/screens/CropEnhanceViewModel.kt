@@ -1,6 +1,9 @@
 package io.github.gentuser.folio.ui.screens
 
 import android.app.Application
+import io.github.gentuser.folio.R
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
 import android.net.Uri
@@ -9,13 +12,22 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import io.github.gentuser.folio.data.local.PageEntity
 import io.github.gentuser.folio.data.model.DocumentOrientation
+import io.github.gentuser.folio.data.model.OverlayTransform
+import io.github.gentuser.folio.data.model.SignatureOverlay
+import io.github.gentuser.folio.data.model.TextOverlay
 import io.github.gentuser.folio.data.model.PageFilter
 import io.github.gentuser.folio.data.model.PageFormat
 import io.github.gentuser.folio.data.model.ScanCorner
 import io.github.gentuser.folio.data.model.ScanGeometry
 import io.github.gentuser.folio.data.repository.DocumentRepository
 import io.github.gentuser.folio.domain.ImageProcessor
+import io.github.gentuser.folio.domain.OcrIndexer
+import io.github.gentuser.folio.domain.OcrManager
+import io.github.gentuser.folio.domain.OcrResult
+import io.github.gentuser.folio.domain.WatermarkRenderer
+import io.github.gentuser.folio.domain.OverlayRenderer
 import io.github.gentuser.folio.domain.PdfExporter
+import io.github.gentuser.folio.domain.SignatureProcessor
 import io.github.gentuser.folio.data.model.PdfQuality
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -50,10 +62,24 @@ data class CropUiState(
     val brightness: Float = 0f,
     val contrast: Float = 1f,
     val exposure: Float = 0f,
+    /** Modalita' firma: soglia di luminosita' (0..255) per la trasparenza. */
+    val signatureThreshold: Float = 185f,
+    /** Modalita' firma: nitidezza/smoothing del tratto (0..100). */
+    val signatureSharpness: Float = 75f,
     val applyToAll: Boolean = false,
     val isSaving: Boolean = false,
     val isDetecting: Boolean = false,
-    val errorMessage: String? = null
+    val isOcrRunning: Boolean = false,
+    /** Filigrana diagonale semitrasparente fusa solo al salvataggio (come firma/testo). */
+    val watermarkEnabled: Boolean = false,
+    val watermarkText: String = "",
+    val errorMessage: String? = null,
+    // Overlay modificabili in memoria (fusi solo al salvataggio).
+    val signatureOverlay: SignatureOverlay? = null,
+    val signatureBitmap: Bitmap? = null,
+    val signatureEditing: Boolean = false,
+    val textOverlay: TextOverlay? = null,
+    val textEditing: Boolean = false
 )
 
 data class SaveResult(val documentId: Long, val addAnotherPage: Boolean)
@@ -77,6 +103,18 @@ sealed interface CropEvent {
 
     /** "Rileva foglio" non ha trovato un contorno affidabile: punti invariati. */
     data object SheetNotDetected : CropEvent
+
+    /** Nessuna firma salvata in Impostazioni: invitare a crearla. */
+    data object SignatureMissing : CropEvent
+
+    /** Firma salvata in modalita' firma: tornare a Impostazioni. */
+    data object SignatureSaved : CropEvent
+
+    /** OCR completato: testo riconosciuto copiato negli appunti. */
+    data object OcrCopied : CropEvent
+
+    /** OCR completato senza testo leggibile. */
+    data object OcrNoText : CropEvent
 }
 
 class CropEnhanceViewModel(
@@ -85,7 +123,9 @@ class CropEnhanceViewModel(
     private val sourceFile: File,
     private val documentIdArg: Long,
     private val pageIdArg: Long,
-    private val scanSession: ScanSessionViewModel? = null
+    private val scanSession: ScanSessionViewModel? = null,
+    /** Modalita' firma: ritaglio sulla cornice 3:1 + filtro, poi PNG trasparente. */
+    val isSignatureMode: Boolean = false
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(CropUiState())
@@ -113,6 +153,20 @@ class CropEnhanceViewModel(
     private var initialPreviewSize: Pair<Int, Int>? = null
     /** True se la sorgente e' il foglio A4 gia' composto (fronte/retro): ritaglio a tutto foglio. */
     private var openedComposedA4 = false
+    /** Vertici iniziali in modalita' firma (cornice di scatto o fallback galleria): target di "Ripristina". */
+    private var initialSignatureCorners: List<ScanCorner>? = null
+    /** Pagina esistente in modalita' "Modifica pagina" dal viewer: target di "Ripristina" e base dei valori iniziali. */
+    private var editingPage: PageEntity? = null
+
+    /** Vero quando si modifica una pagina gia' esistente (dal viewer). */
+    val isEditingExistingPage: Boolean get() = pageIdArg != -1L
+
+    /**
+     * Nuova pagina per un documento gia' esistente (da "Aggiungi pagina"
+     * nella griglia): il salvataggio deve appendere la pagina al
+     * documento, senza dialog di nome PDF / area di lavoro / tag.
+     */
+    val isAddingPageToDocument: Boolean get() = documentIdArg != -1L && pageIdArg == -1L
 
     init {
         loadPreviewSource()
@@ -130,7 +184,7 @@ class CropEnhanceViewModel(
                 ImageProcessor.decodeSampledBitmapFromFile(sourceFile, ImageProcessor.PREVIEW_MAX_DIMENSION)
             }
             if (bitmap == null) {
-                _uiState.update { it.copy(isLoading = false, errorMessage = "Impossibile leggere l'immagine") }
+                _uiState.update { it.copy(isLoading = false, errorMessage = application.getString(R.string.cannot_read_image)) }
                 return@launch
             }
             previewSource = bitmap
@@ -142,7 +196,67 @@ class CropEnhanceViewModel(
             initialPreviewSize = scanSession?.lastPreviewSize?.value
             val (previewW, previewH) = initialPreviewSize?.let { it.first.toFloat() to it.second.toFloat() }
                 ?: (null to null)
-            if (openedComposedA4) {
+            if (isSignatureMode) {
+                // Modalita' firma: vertici ESATTAMENTE sulla cornice 3:1
+                // vista in fotocamera (NormalizedRect registrato da
+                // CameraScreen, proiettato attraverso FIT_CENTER come per
+                // le altre guide). Import da galleria (nessun preview):
+                // immagine intera se gia' stretta, altrimenti rettangolo
+                // centrato con piccolo margine.
+                val guideRect = scanSession?.lastSignatureGuideRect?.value
+                scanSession?.setLastSignatureGuideRect(null)
+                val corners = when {
+                    guideRect != null && previewW != null && previewH != null ->
+                        ScanGeometry.initialCropCorners(
+                            bitmap.width, bitmap.height, previewW, previewH,
+                            guideRect = guideRect.toContentRect(previewW, previewH)
+                        )
+                    bitmap.width.toFloat() / bitmap.height >= SIGNATURE_TIGHT_ASPECT ->
+                        listOf(
+                            ScanCorner(0f, 0f), ScanCorner(1f, 0f),
+                            ScanCorner(1f, 1f), ScanCorner(0f, 1f)
+                        )
+                    else -> ScanGeometry.asymmetricInset(0.05f, 0.05f)
+                }
+                initialSignatureCorners = corners
+                _uiState.update {
+                    it.copy(
+                        sourceBitmap = bitmap,
+                        corners = corners,
+                        // Default firma: contrasto leggermente piu' alto
+                        // per far risaltare l'inchiostro sullo sfondo.
+                        contrast = 1.2f,
+                        signatureThreshold = 185f,
+                        signatureSharpness = 75f
+                    )
+                }
+            } else if (isEditingExistingPage) {
+                // "Modifica pagina" dal viewer: la sorgente e' la pagina
+                // GIA' appiattita (processedPath, firma/testo gia' fusi).
+                // Ritaglio a tutto foglio e ripristino di formato, filtro
+                // e regolazioni salvati sulla pagina.
+                val stored = withContext(Dispatchers.IO) {
+                    runCatching {
+                        repository.getPages(documentIdArg)
+                            .firstOrNull { it.id == pageIdArg }
+                    }.getOrNull()
+                }
+                editingPage = stored
+                _uiState.update {
+                    it.copy(
+                        sourceBitmap = bitmap,
+                        corners = listOf(
+                            ScanCorner(0f, 0f), ScanCorner(1f, 0f),
+                            ScanCorner(1f, 1f), ScanCorner(0f, 1f)
+                        ),
+                        format = stored?.format ?: it.format,
+                        filter = stored?.filter ?: it.filter,
+                        brightness = stored?.brightness ?: it.brightness,
+                        contrast = stored?.contrast ?: it.contrast,
+                        exposure = stored?.exposure ?: it.exposure
+                    )
+                }
+            } else if (openedComposedA4) {
                 // Foglio A4 gia' composto da DocumentComposer: niente
                 // doppio bordo — formato A4 Vert. e ritaglio sui bordi
                 // completi del foglio, pronto da salvare.
@@ -189,9 +303,20 @@ class CropEnhanceViewModel(
             val state = _uiState.value
             val rendered = withContext(Dispatchers.Default) {
                 val filtered = ImageProcessor.applyFilter(src, state.filter)
-                ImageProcessor.applyManualAdjustments(
+                val adjusted = ImageProcessor.applyManualAdjustments(
                     filtered, state.brightness, state.contrast, state.exposure
                 )
+                // Modalita' firma: trasparenza reale in tempo reale, cosi'
+                // la scacchiera mostra subito cosa diventa trasparente.
+                if (isSignatureMode) {
+                    SignatureProcessor.applyTransparency(
+                        adjusted,
+                        state.signatureThreshold.toInt(),
+                        state.signatureSharpness.toInt()
+                    )
+                } else {
+                    adjusted
+                }
             }
             _uiState.update { it.copy(isLoading = false, previewBitmap = rendered) }
         }
@@ -241,8 +366,89 @@ class CropEnhanceViewModel(
         }
     }
 
+    /**
+     * OCR on-device (ML Kit) sulla foto corrente: copia il testo
+     * riconosciuto negli appunti. Usa la sorgente preview 1280px
+     * (gia' orientata EXIF); in assenza ricade sul file sorgente.
+     * Il riconoscimento non modifica ritaglio, filtri o salvataggio.
+     */
+    fun copyRecognizedText() {
+        if (isSignatureMode || _uiState.value.isOcrRunning) return
+        _uiState.update { it.copy(isOcrRunning = true, errorMessage = null) }
+        viewModelScope.launch {
+            val result: OcrResult = previewSource?.takeIf { !it.isRecycled }?.let { bitmap ->
+                OcrManager.recognizeBitmap(bitmap)
+            } ?: OcrManager.recognizeFile(sourceFile)
+            _uiState.update { it.copy(isOcrRunning = false) }
+            if (result.isEmpty) {
+                _events.emit(CropEvent.OcrNoText)
+            } else {
+                val clipboard = application.getSystemService(Context.CLIPBOARD_SERVICE)
+                    as? ClipboardManager
+                clipboard?.setPrimaryClip(
+                    android.content.ClipData.newPlainText(
+                        application.getString(R.string.copy_text_ocr),
+                        result.plainText
+                    )
+                )
+                _events.emit(CropEvent.OcrCopied)
+            }
+        }
+    }
+
+    fun onWatermarkEnabledChanged(enabled: Boolean) =
+        _uiState.update { it.copy(watermarkEnabled = enabled) }
+
+    fun onWatermarkTextChanged(text: String) =
+        _uiState.update { it.copy(watermarkText = text) }
+
+    private fun defaultWatermarkText(): String =
+        WatermarkRenderer.defaultText(
+            java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+        )
+
     /** Torna istantaneamente alla cornice di guida vista durante lo scatto. */
     fun resetCorners() {
+        if (isSignatureMode) {
+            // Modalita' firma: "Ripristina" riporta i bordi alla cornice
+            // di scatto iniziale (o al fallback galleria) e gli slider
+            // ai valori iniziali.
+            val corners = initialSignatureCorners ?: return
+            _uiState.update {
+                it.copy(
+                    corners = corners,
+                    brightness = 0f,
+                    contrast = 1.2f,
+                    exposure = 0f,
+                    signatureThreshold = 185f,
+                    signatureSharpness = 75f,
+                    errorMessage = null
+                )
+            }
+            schedulePreview()
+            return
+        }
+        if (isEditingExistingPage) {
+            // "Modifica pagina": "Ripristina" = tutto il foglio con i
+            // valori salvati sulla pagina (formato, filtro, regolazioni).
+            val stored = editingPage
+            _uiState.update {
+                it.copy(
+                    corners = listOf(
+                        ScanCorner(0f, 0f), ScanCorner(1f, 0f),
+                        ScanCorner(1f, 1f), ScanCorner(0f, 1f)
+                    ),
+                    format = stored?.format ?: it.format,
+                    filter = stored?.filter ?: it.filter,
+                    brightness = stored?.brightness ?: it.brightness,
+                    contrast = stored?.contrast ?: it.contrast,
+                    exposure = stored?.exposure ?: it.exposure,
+                    errorMessage = null
+                )
+            }
+            schedulePreview()
+            return
+        }
         if (openedComposedA4) {
             // Foglio A4 composto: "Ripristina" = tutto il foglio.
             _uiState.update {
@@ -274,6 +480,53 @@ class CropEnhanceViewModel(
         schedulePreview()
     }
 
+    /**
+     * Modalita' firma: warp del ritaglio scelto a piena risoluzione,
+     * filtro selezionato e passaggio a [SignatureProcessor] per lo
+     * sfondo trasparente + auto-trim. Sovrascrive `signature.png` e
+     * segnala la UI (torno a Impostazioni) e SettingsScreen
+     * (conferma Snackbar) tramite [CropEvent.SignatureSaved] e la
+     * flag di sessione.
+     */
+    fun saveSignature() {
+        if (_uiState.value.isSaving) return
+        _uiState.update { it.copy(isSaving = true, errorMessage = null) }
+        viewModelScope.launch {
+            runCatching {
+                val state = _uiState.value
+                val full = ImageProcessor.decodeSampledBitmapFromFile(
+                    sourceFile, ImageProcessor.FULL_RES_MAX_DIMENSION
+                ) ?: error(application.getString(R.string.cannot_read_image))
+                val (warped, _) = ImageProcessor.warpToFormat(
+                    full, state.corners, PageFormat.FREE
+                )
+                val filtered = ImageProcessor.applyFilter(warped, state.filter)
+                val adjusted = ImageProcessor.applyManualAdjustments(
+                    filtered, state.brightness, state.contrast, state.exposure
+                )
+                val ok = withContext(Dispatchers.IO) {
+                    SignatureProcessor.processBitmap(
+                        adjusted, repository.signatureFile(),
+                        threshold = state.signatureThreshold.toInt(),
+                        sharpness = state.signatureSharpness.toInt()
+                    )
+                }
+                if (!ok) error(application.getString(R.string.signature_process_failed))
+                scanSession?.setSignatureSaved(true)
+                _uiState.update { it.copy(isSaving = false) }
+                _events.emit(CropEvent.SignatureSaved)
+            }.onFailure { error ->
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        errorMessage = error.message
+                            ?: application.getString(R.string.signature_process_failed)
+                    )
+                }
+            }
+        }
+    }
+
     fun onFormatChanged(format: PageFormat) {
         // Il formato riguarda SOLO l'esportazione PDF: i 4 vertici di
         // ritaglio non vengono mai spostati o ridimensionati. Il ritaglio
@@ -302,6 +555,23 @@ class CropEnhanceViewModel(
         schedulePreview()
     }
 
+    /** Modalita' firma: soglia di trasparenza, applicata subito in anteprima. */
+    fun onSignatureThresholdChanged(value: Float) {
+        _uiState.update { it.copy(signatureThreshold = value) }
+        schedulePreview()
+    }
+
+    /** Modalita' firma: nitidezza/smoothing del tratto, applicata subito in anteprima. */
+    fun onSignatureSharpnessChanged(value: Float) {
+        _uiState.update { it.copy(signatureSharpness = value) }
+        schedulePreview()
+    }
+
+    /** Modalita' firma: annulla senza salvare, rimuovendo il file temporaneo dello scatto. */
+    fun cancelSignature() {
+        runCatching { sourceFile.delete() }
+    }
+
     fun onApplyToAllChanged(value: Boolean) {
         _uiState.update { it.copy(applyToAll = value) }
     }
@@ -310,6 +580,105 @@ class CropEnhanceViewModel(
         _uiState.update { it.copy(brightness = 0f, contrast = 1f, exposure = 0f) }
         schedulePreview()
     }
+
+    // --- Firma e testo: overlay modificabili, fusi solo al salvataggio ---
+
+    /** Aggiunge la firma salvata in Impostazioni (o avvisa che manca). */
+    fun addSignature() {
+        if (!repository.hasSignature()) {
+            _events.tryEmit(CropEvent.SignatureMissing)
+            return
+        }
+        viewModelScope.launch {
+            val bitmap = withContext(Dispatchers.IO) {
+                ImageProcessor.decodeSampledBitmapFromFile(repository.signatureFile(), 800)
+            }
+            if (bitmap == null) {
+                _events.tryEmit(CropEvent.SignatureMissing)
+                return@launch
+            }
+            _uiState.update {
+                it.copy(
+                    signatureBitmap = bitmap,
+                    signatureOverlay = SignatureOverlay(
+                        OverlayTransform(centerX = 0.5f, centerY = 0.85f, scale = 0.35f)
+                    ),
+                    signatureEditing = true
+                )
+            }
+        }
+    }
+
+    fun updateSignatureTransform(transform: OverlayTransform) {
+        _uiState.update {
+            it.copy(signatureOverlay = it.signatureOverlay?.copy(transform = transform))
+        }
+    }
+
+    fun confirmSignature() = _uiState.update { it.copy(signatureEditing = false) }
+
+    fun startSignatureEditing() {
+        if (_uiState.value.signatureOverlay != null) {
+            _uiState.update { it.copy(signatureEditing = true) }
+        }
+    }
+
+    fun removeSignature() {
+        _uiState.value.signatureBitmap?.recycle()
+        _uiState.update {
+            it.copy(signatureOverlay = null, signatureBitmap = null, signatureEditing = false)
+        }
+    }
+
+    /** Inserisce (o sostituisce) l'unico blocco di testo della pagina. */
+    fun setTextOverlay(text: String, color: Int) {
+        val trimmed = text.trim()
+        if (trimmed.isBlank()) return
+        val existing = _uiState.value.textOverlay
+        _uiState.update {
+            it.copy(
+                textOverlay = TextOverlay(
+                    text = trimmed,
+                    color = color,
+                    transform = existing?.transform
+                        ?: OverlayTransform(centerX = 0.5f, centerY = 0.9f, scale = 0.04f)
+                ),
+                textEditing = true
+            )
+        }
+    }
+
+    fun updateTextTransform(transform: OverlayTransform) {
+        _uiState.update { it.copy(textOverlay = it.textOverlay?.copy(transform = transform)) }
+    }
+
+    fun confirmText() = _uiState.update { it.copy(textEditing = false) }
+
+    fun startTextEditing() {
+        if (_uiState.value.textOverlay != null) {
+            _uiState.update { it.copy(textEditing = true) }
+        }
+    }
+
+    fun removeText() = _uiState.update { it.copy(textOverlay = null, textEditing = false) }
+
+    /**
+     * Fonde firma (da `signature.png` a piena risoluzione) e testo nella
+     * bitmap gia' warpata/filtrata. Chiamata solo dai percorsi di
+     * salvataggio: prima del salvataggio gli overlay restano vettoriali.
+     */
+    private suspend fun flattenOverlays(page: Bitmap, state: CropUiState): Bitmap =
+        withContext(Dispatchers.IO) {
+            if (state.signatureOverlay == null && state.textOverlay == null) return@withContext page
+            val signature = if (state.signatureOverlay != null) {
+                ImageProcessor.decodeSampledBitmapFromFile(
+                    repository.signatureFile(), ImageProcessor.FULL_RES_MAX_DIMENSION
+                )
+            } else null
+            val flattened = OverlayRenderer.flatten(page, signature, state.signatureOverlay, state.textOverlay)
+            signature?.recycle()
+            flattened
+        }
 
     /**
      * Processa la pagina corrente a piena risoluzione su Dispatchers.IO
@@ -320,15 +689,22 @@ class CropEnhanceViewModel(
         val state = _uiState.value
         val full = ImageProcessor.decodeSampledBitmapFromFile(
             sourceFile, ImageProcessor.FULL_RES_MAX_DIMENSION
-        ) ?: error("Impossibile leggere l'immagine sorgente")
+        ) ?: error(application.getString(R.string.cannot_read_image))
         val (warped, orientation) =
             ImageProcessor.warpToFormat(full, state.corners, state.format)
         val filtered = ImageProcessor.applyFilter(warped, state.filter)
         val adjusted = ImageProcessor.applyManualAdjustments(
             filtered, state.brightness, state.contrast, state.exposure
         )
+        // Flatten definitivo: firma + testo fusi nella bitmap finale.
+        val flattened = flattenOverlays(adjusted, state)
+        val stamped = if (state.watermarkEnabled) {
+            WatermarkRenderer.apply(flattened, state.watermarkText.ifBlank { defaultWatermarkText() })
+        } else {
+            flattened
+        }
         val dest = repository.newSessionPageFile()
-        ImageProcessor.saveBitmapJpeg(adjusted, dest, quality = 95)
+        ImageProcessor.saveBitmapJpeg(stamped, dest, quality = 95)
         ScannedPage(
             processedPath = dest.absolutePath,
             originalPath = sourceFile.absolutePath,
@@ -354,14 +730,14 @@ class CropEnhanceViewModel(
         _uiState.update { it.copy(isSaving = true, errorMessage = null) }
         viewModelScope.launch {
             runCatching {
-                val session = scanSession ?: error("Sessione di scansione non disponibile")
+                val session = scanSession ?: error(application.getString(R.string.session_unavailable))
                 val page = processCurrentPage()
                 session.addPage(page)
                 _uiState.update { it.copy(isSaving = false) }
                 _events.emit(CropEvent.PageAdded(session.pendingPages.value.size))
             }.onFailure { error ->
                 _uiState.update {
-                    it.copy(isSaving = false, errorMessage = error.message ?: "Salvataggio pagina non riuscito")
+                    it.copy(isSaving = false, errorMessage = error.message ?: application.getString(R.string.save_page_failed))
                 }
             }
         }
@@ -384,7 +760,9 @@ class CropEnhanceViewModel(
         outputUri: Uri?,
         workspace: String = "Generale",
         tags: List<String> = emptyList(),
-        quality: PdfQuality = PdfQuality.MEDIUM
+        quality: PdfQuality = PdfQuality.MEDIUM,
+        /** Password opzionale: PDF cifrato con lo Standard Security Handler. */
+        password: String? = null
     ) {
         if (_uiState.value.isSaving) return
         _uiState.update { it.copy(isSaving = true, errorMessage = null) }
@@ -404,21 +782,26 @@ class CropEnhanceViewModel(
                 when (destination) {
                     SaveDestination.SAF -> {
                         val uri = requireNotNull(outputUri) {
-                            "Scegli una cartella di destinazione"
+                            application.getString(R.string.choose_destination)
                         }
                         PdfExporter.exportFromFiles(
                             context = application,
                             pages = exportPages,
                             outputFile = null,
                             outputUri = uri,
-                            quality = quality
+                            quality = quality,
+                            password = password
                         )
-                        persistToArchive(
+                        val persistedId = persistToArchive(
                             allPages,
                             title = safeName.removeSuffix(".pdf"),
                             workspace = workspace,
                             tags = tags
                         )
+                        // OCR in background: testo cercabile dalla Home.
+                        viewModelScope.launch {
+                            runCatching { OcrIndexer.indexDocument(repository, persistedId) }
+                        }
                     }
                     SaveDestination.APP_ARCHIVE -> {
                         val outputFile = repository.exportFileNamed(safeName)
@@ -427,15 +810,20 @@ class CropEnhanceViewModel(
                             pages = exportPages,
                             outputFile = outputFile,
                             outputUri = null,
-                            quality = quality
+                            quality = quality,
+                            password = password
                         )
                         pdfFile = outputFile
-                        persistToArchive(
+                        val persistedId = persistToArchive(
                             allPages,
                             title = safeName.removeSuffix(".pdf"),
                             workspace = workspace,
                             tags = tags
                         )
+                        // OCR in background: testo cercabile dalla Home.
+                        viewModelScope.launch {
+                            runCatching { OcrIndexer.indexDocument(repository, persistedId) }
+                        }
                     }
                 }
                 // Verifica peso reale: PDF vs processed (.jpg) vs originale.
@@ -451,12 +839,12 @@ class CropEnhanceViewModel(
                 _uiState.update { it.copy(isSaving = false) }
                 _events.emit(
                     CropEvent.PdfSaved(
-                        "PDF salvato: $safeName (${allPages.size} ${if (allPages.size == 1) "pagina" else "pagine"})"
+                        application.getString(R.string.pdf_saved, safeName, allPages.size)
                     )
                 )
             }.onFailure { error ->
                 _uiState.update {
-                    it.copy(isSaving = false, errorMessage = error.message ?: "Salvataggio PDF non riuscito")
+                    it.copy(isSaving = false, errorMessage = error.message ?: application.getString(R.string.save_pdf_failed))
                 }
             }
         }
@@ -467,12 +855,13 @@ class CropEnhanceViewModel(
      * `filesDir/workspaces/<area>/documents/<id>/` e memorizzando i percorsi
      * relativi a `filesDir` (validi tra aggiornamenti dell'app).
      */
+    /** Ritorna l'id del documento persistito, per l'indicizzazione OCR. */
     private suspend fun persistToArchive(
         pages: List<ScannedPage>,
         title: String,
         workspace: String,
         tags: List<String>
-    ) {
+    ): Long {
         // Editing di una singola pagina esistente, senza pagine accumulate:
         // aggiorna quella pagina invece di crearne di nuove.
         val pendingCount = scanSession?.pendingPages?.value?.size ?: 0
@@ -502,10 +891,10 @@ class CropEnhanceViewModel(
                 )
             )
             repository.updateDocumentWorkspaceAndTags(documentIdArg, ws, tags)
-            return
+            return documentIdArg
         }
         val documentId = if (documentIdArg == -1L) {
-            repository.createDocument(title.ifBlank { "Scansione" }, workspace = workspace, tags = io.github.gentuser.folio.data.model.WorkspaceUtils.joinTags(tags))
+            repository.createDocument(title.ifBlank { application.getString(R.string.scan_default_title) }, workspace = workspace, tags = io.github.gentuser.folio.data.model.WorkspaceUtils.joinTags(tags))
         } else {
             documentIdArg
         }
@@ -546,6 +935,7 @@ class CropEnhanceViewModel(
             )
             nextIndex++
         }
+        return documentId
     }
 
     private suspend fun pageIndexOf(pageId: Long): Int =
@@ -574,7 +964,7 @@ class CropEnhanceViewModel(
             runCatching {
                 val state = _uiState.value
                 val documentId = if (documentIdArg == -1L) {
-                    val title = SimpleDateFormat("Scansione dd/MM/yy HH:mm", Locale.ITALIAN)
+                    val title = SimpleDateFormat(application.getString(R.string.scan_title_pattern), Locale.getDefault())
                         .format(Date())
                     repository.createDocument(title)
                 } else {
@@ -590,7 +980,7 @@ class CropEnhanceViewModel(
                 val processed = withContext(Dispatchers.IO) {
                     val full = ImageProcessor.decodeSampledBitmapFromFile(
                         sourceFile, ImageProcessor.FULL_RES_MAX_DIMENSION
-                    ) ?: error("Impossibile leggere l'immagine sorgente")
+                    ) ?: error(application.getString(R.string.cannot_read_image))
                     val (warped, orientation) =
                         ImageProcessor.warpToFormat(full, state.corners, state.format)
                     val filtered = ImageProcessor.applyFilter(warped, state.filter)
@@ -600,9 +990,15 @@ class CropEnhanceViewModel(
                     orientation to adjusted
                 }
                 val (orientation, adjusted) = processed
+                val flattened = flattenOverlays(adjusted, state)
+                val stamped = if (state.watermarkEnabled) {
+                    WatermarkRenderer.apply(flattened, state.watermarkText.ifBlank { defaultWatermarkText() })
+                } else {
+                    flattened
+                }
                 val ws = repository.getDocumentById(documentId)?.workspace
                 val processedFile = repository.processedFile(documentId, pageIndex, ws)
-                ImageProcessor.saveBitmapJpeg(adjusted, processedFile, quality = 95)
+                ImageProcessor.saveBitmapJpeg(stamped, processedFile, quality = 95)
 
                 // Conserva l'originale nel percorso del documento (solo per pagine nuove).
                 if (pageIdArg == -1L) {
@@ -635,14 +1031,21 @@ class CropEnhanceViewModel(
                     repository.addPage(page)
                 }
 
-                if (state.applyToAll && documentIdArg != -1L) {
+                if (state.applyToAll && documentIdArg != -1L && !isEditingExistingPage) {
                     applyToAllPages(documentId, excludePageId = savedPageId, state = state)
+                }
+                // OCR in background: testo cercabile dalla Home.
+                viewModelScope.launch {
+                    runCatching { OcrIndexer.indexDocument(repository, documentId) }
                 }
                 _savedEvents.emit(SaveResult(documentId, addAnotherPage))
                 _events.emit(CropEvent.LegacySaved(documentId, addAnotherPage))
+                // Senza questo reset il pulsante Salva restava in spinner
+                // e la LinearProgressIndicator girava per sempre.
+                _uiState.update { it.copy(isSaving = false) }
             }.onFailure { error ->
                 _uiState.update {
-                    it.copy(isSaving = false, errorMessage = error.message ?: "Salvataggio non riuscito")
+                    it.copy(isSaving = false, errorMessage = error.message ?: application.getString(R.string.save_failed))
                 }
             }
         }
@@ -690,13 +1093,18 @@ class CropEnhanceViewModel(
             sourceFile: File,
             documentId: Long,
             pageId: Long,
-            scanSession: ScanSessionViewModel? = null
+            scanSession: ScanSessionViewModel? = null,
+            isSignatureMode: Boolean = false
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
                 CropEnhanceViewModel(
-                    repository, application, sourceFile, documentId, pageId, scanSession
+                    repository, application, sourceFile, documentId, pageId, scanSession,
+                    isSignatureMode = isSignatureMode
                 ) as T
         }
+
+        /** Aspect (larghezza/altezza) oltre il quale un'import firma e' gia' "stretta": ritaglio a tutto schermo. */
+        private const val SIGNATURE_TIGHT_ASPECT = 2.5f
     }
 }

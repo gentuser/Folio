@@ -60,6 +60,8 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.outlined.Badge
+import androidx.compose.material.icons.outlined.CallMerge
+import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.PhotoLibrary
@@ -114,6 +116,8 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import io.github.gentuser.folio.R
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -128,6 +132,7 @@ import io.github.gentuser.folio.ui.components.DocumentThumbnail
 import io.github.gentuser.folio.ui.components.WorkspaceNameDialog
 import io.github.gentuser.folio.ui.components.formatDate
 import io.github.gentuser.folio.ui.components.formatFileSize
+import io.github.gentuser.folio.ui.components.pluralStringResource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -196,7 +201,8 @@ fun HomeScreen(
     // Voce "Modifica" del menu ⋮: apre l'editor/dettaglio multipagina.
     onDocumentEdit: (Long) -> Unit = {},
     viewModel: HomeViewModel,
-    onSettings: () -> Unit = {}
+    onSettings: () -> Unit = {},
+    onBarcodeScan: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
@@ -278,7 +284,7 @@ fun HomeScreen(
                     copyUriToPendingFile(context, uri, viewModelRepository(context))
                 }
                 if (file != null) onImport(file) else {
-                    snackbarHostState.showSnackbar("Impossibile leggere l'immagine selezionata")
+                    snackbarHostState.showSnackbar(context.getString(R.string.cannot_read_image))
                 }
             }
         }
@@ -297,17 +303,32 @@ fun HomeScreen(
         topBar = {
             if (selectionMode) {
                 TopAppBar(
-                    title = { Text("${uiState.selectedIds.size} selezionati") },
+                    title = { Text(pluralStringResource(R.plurals.selected_count, uiState.selectedIds.size, uiState.selectedIds.size)) },
                     navigationIcon = {
                         IconButton(onClick = exitSelection) {
-                            Icon(Icons.Filled.Close, contentDescription = "Esci dalla selezione")
+                            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.exit_selection))
                         }
                     },
                     actions = {
                         IconButton(
                             onClick = { viewModel.selectAll(uiState.documents.map { it.id }) }
                         ) {
-                            Icon(Icons.Outlined.SelectAll, contentDescription = "Seleziona tutti")
+                            Icon(Icons.Outlined.SelectAll, contentDescription = stringResource(R.string.select_all))
+                        }
+                        IconButton(
+                            onClick = {
+                                // Come per l'eliminazione: flag locale subito,
+                                // mergeSelected() legge gli id da selectionFlow
+                                // e svuota la selezione solo a successo.
+                                selectionMode = false
+                                viewModel.mergeSelected()
+                            },
+                            enabled = uiState.selectedIds.size >= 2
+                        ) {
+                            Icon(
+                                Icons.Outlined.CallMerge,
+                                contentDescription = stringResource(R.string.merge_pdf)
+                            )
                         }
                         IconButton(
                             onClick = { showDeleteSelected = true },
@@ -315,7 +336,7 @@ fun HomeScreen(
                         ) {
                             Icon(
                                 Icons.Outlined.Delete,
-                                contentDescription = "Elimina selezionati",
+                                contentDescription = stringResource(R.string.delete_selected),
                                 tint = MaterialTheme.colorScheme.error
                             )
                         }
@@ -323,7 +344,7 @@ fun HomeScreen(
                 )
             } else {
                 TopAppBar(
-                    title = { Text("Folio", fontWeight = FontWeight.Bold) },
+                    title = { Text(stringResource(R.string.app_name), fontWeight = FontWeight.Bold) },
                     actions = {
                         if (uiState.isExporting) {
                             CircularProgressIndicator(
@@ -332,14 +353,14 @@ fun HomeScreen(
                             )
                         }
                         IconButton(onClick = { selectionMode = true }) {
-                            Icon(Icons.Outlined.Checklist, contentDescription = "Seleziona")
+                            Icon(Icons.Outlined.Checklist, contentDescription = stringResource(R.string.select))
                         }
                         IconButton(onClick = onSettings) {
-                            Icon(Icons.Filled.Settings, contentDescription = "Impostazioni")
+                            Icon(Icons.Filled.Settings, contentDescription = stringResource(R.string.settings))
                         }
                         Box {
                             IconButton(onClick = { sortMenuExpanded = true }) {
-                                Icon(Icons.Filled.Sort, contentDescription = "Ordina")
+                                Icon(Icons.Filled.Sort, contentDescription = stringResource(R.string.sort))
                             }
                             DropdownMenu(
                                 expanded = sortMenuExpanded,
@@ -347,7 +368,7 @@ fun HomeScreen(
                             ) {
                                 DocumentSortOrder.values().forEach { order ->
                                     DropdownMenuItem(
-                                        text = { Text(order.label) },
+                                        text = { Text(stringResource(sortLabelRes(order))) },
                                         leadingIcon = {
                                             if (uiState.sortOrder == order) {
                                                 Icon(
@@ -398,7 +419,7 @@ fun HomeScreen(
                 ) {
                     BottomAction(
                         icon = Icons.Outlined.PhotoLibrary,
-                        label = "Galleria",
+                        label = R.string.gallery,
                         highlighted = false,
                         onClick = {
                             importLauncher.launch(
@@ -409,16 +430,23 @@ fun HomeScreen(
                     )
                     BottomAction(
                         icon = Icons.Outlined.DocumentScanner,
-                        label = "Scansiona",
+                        label = R.string.scan,
                         highlighted = true,
                         onClick = onNewScan,
                         modifier = Modifier.weight(1f)
                     )
                     BottomAction(
                         icon = Icons.Outlined.Badge,
-                        label = "Documenti ID",
+                        label = R.string.id_documents,
                         highlighted = false,
                         onClick = onIdCardScan,
+                        modifier = Modifier.weight(1f)
+                    )
+                    BottomAction(
+                        icon = Icons.Outlined.QrCode2,
+                        label = R.string.qr_codes,
+                        highlighted = false,
+                        onClick = onBarcodeScan,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -440,11 +468,11 @@ fun HomeScreen(
                 trailingIcon = {
                     if (uiState.query.isNotEmpty()) {
                         IconButton(onClick = { viewModel.onQueryChanged("") }) {
-                            Icon(Icons.Filled.Close, contentDescription = "Cancella ricerca")
+                            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.clear_search))
                         }
                     }
                 },
-                placeholder = { Text("Cerca documenti...") },
+                placeholder = { Text(stringResource(R.string.search_documents)) },
                 shape = RoundedCornerShape(16.dp),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
@@ -482,7 +510,7 @@ fun HomeScreen(
                     FilterChip(
                         selected = uiState.selectedFolder == folder || isHovered,
                         onClick = { viewModel.onFolderSelected(folder) },
-                        label = { Text(folder) },
+                        label = { Text(workspaceDisplayName(folder)) },
                         colors = if (isHovered) {
                             FilterChipDefaults.filterChipColors(
                                 containerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -514,7 +542,7 @@ fun HomeScreen(
                     FilterChip(
                         selected = false,
                         onClick = { showCreateWorkspace = true },
-                        label = { Text("+ Nuova area di lavoro") }
+                        label = { Text(stringResource(R.string.add_new_workspace)) }
                     )
                 }
             }
@@ -535,12 +563,12 @@ fun HomeScreen(
                         )
                         Spacer(Modifier.height(12.dp))
                         Text(
-                            if (uiState.query.isNotBlank()) "Nessun documento per \"${uiState.query}\""
-                            else "Nessun documento ancora",
+                            if (uiState.query.isNotBlank()) stringResource(R.string.empty_no_results, uiState.query)
+                            else stringResource(R.string.empty_no_documents),
                             style = MaterialTheme.typography.titleMedium
                         )
                         Text(
-                            "Tocca Nuova Scansione per digitalizzare il primo foglio.",
+                            stringResource(R.string.empty_hint),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -601,8 +629,8 @@ fun HomeScreen(
                 ) {
                     Text(
                         text = dragState.hoveredWorkspace?.let {
-                            "Rilascia in: $it"
-                        } ?: "Trascina su un'area di lavoro",
+                            stringResource(R.string.drop_in, it)
+                        } ?: stringResource(R.string.drag_to_workspace),
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -622,11 +650,10 @@ fun HomeScreen(
         val count = uiState.selectedIds.size
         AlertDialog(
             onDismissRequest = { showDeleteSelected = false },
-            title = { Text("Eliminare $count ${if (count == 1) "documento selezionato" else "documenti selezionati"}?") },
+            title = { Text(pluralStringResource(R.plurals.delete_selected_question, count, count)) },
             text = {
                 Text(
-                    "Verranno eliminati definitivamente i documenti selezionati, " +
-                        "con i relativi file e PDF. L'operazione non puo' essere annullata."
+stringResource(R.string.delete_selected_message)
                 )
             },
             confirmButton = {
@@ -638,10 +665,10 @@ fun HomeScreen(
                         selectionMode = false
                         viewModel.deleteSelected()
                     }
-                ) { Text("Elimina", color = MaterialTheme.colorScheme.error) }
+                ) { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteSelected = false }) { Text("Annulla") }
+                TextButton(onClick = { showDeleteSelected = false }) { Text(stringResource(R.string.cancel)) }
             }
         )
     }
@@ -650,35 +677,35 @@ fun HomeScreen(
         var draft by remember(document.id) { mutableStateOf(document.title) }
         AlertDialog(
             onDismissRequest = { documentToRename = null },
-            title = { Text("Rinomina documento") },
+            title = { Text(stringResource(R.string.rename_document)) },
             text = {
                 OutlinedTextField(
                     value = draft,
                     onValueChange = { draft = it },
                     singleLine = true,
-                    label = { Text("Titolo") }
+                    label = { Text(stringResource(R.string.title)) }
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
                     viewModel.renameDocument(document.id, draft)
                     documentToRename = null
-                }) { Text("Salva") }
+                }) { Text(stringResource(R.string.save)) }
             },
-            dismissButton = { TextButton(onClick = { documentToRename = null }) { Text("Annulla") } }
+            dismissButton = { TextButton(onClick = { documentToRename = null }) { Text(stringResource(R.string.cancel)) } }
         )
     }
 
     documentToDelete?.let { document ->
         AlertDialog(
             onDismissRequest = { documentToDelete = null },
-            title = { Text("Eliminare documento?") },
+            title = { Text(stringResource(R.string.delete_document_title)) },
             text = {
                 Text(
                     if (document.pageCount == 1) {
-                        "Eliminare \"${document.title}\" e la sua pagina?"
+                        stringResource(R.string.delete_document_one_page, document.title)
                     } else {
-                        "Eliminare \"${document.title}\" e tutte le sue ${document.pageCount} pagine?"
+                        stringResource(R.string.delete_document_many_pages, document.title, document.pageCount)
                     }
                 )
             },
@@ -691,9 +718,9 @@ fun HomeScreen(
                     colors = ButtonDefaults.textButtonColors(
                         contentColor = MaterialTheme.colorScheme.error
                     )
-                ) { Text("Elimina") }
+                ) { Text(stringResource(R.string.delete)) }
             },
-            dismissButton = { TextButton(onClick = { documentToDelete = null }) { Text("Annulla") } }
+            dismissButton = { TextButton(onClick = { documentToDelete = null }) { Text(stringResource(R.string.cancel)) } }
         )
     }
 
@@ -711,7 +738,7 @@ fun HomeScreen(
                     documentToRename = document
                 }.fillMaxWidth()) {
                     ListItem(
-                        headlineContent = { Text("Modifica / Rinomina") },
+                        headlineContent = { Text(stringResource(R.string.edit_rename)) },
                         leadingContent = { Icon(Icons.Filled.Edit, contentDescription = null) }
                     )
                 }
@@ -720,7 +747,7 @@ fun HomeScreen(
                     moveTarget = document
                 }.fillMaxWidth()) {
                     ListItem(
-                        headlineContent = { Text("Sposta in area di lavoro") },
+                        headlineContent = { Text(stringResource(R.string.move_to_workspace)) },
                         leadingContent = { Icon(Icons.Filled.Folder, contentDescription = null) }
                     )
                 }
@@ -729,7 +756,7 @@ fun HomeScreen(
                     viewModel.exportAndShare(document)
                 }.fillMaxWidth()) {
                     ListItem(
-                        headlineContent = { Text("Esporta / Condividi") },
+                        headlineContent = { Text(stringResource(R.string.export_share)) },
                         leadingContent = { Icon(Icons.Filled.Share, contentDescription = null) }
                     )
                 }
@@ -738,7 +765,7 @@ fun HomeScreen(
                     pendingSaveDocument = document
                 }.fillMaxWidth()) {
                     ListItem(
-                        headlineContent = { Text("Salva su telefono") },
+                        headlineContent = { Text(stringResource(R.string.save_to_phone)) },
                         leadingContent = { Icon(Icons.Filled.Download, contentDescription = null) }
                     )
                 }
@@ -748,7 +775,7 @@ fun HomeScreen(
                 }.fillMaxWidth()) {
                     ListItem(
                         headlineContent = {
-                            Text("Elimina", color = MaterialTheme.colorScheme.error)
+                            Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error)
                         },
                         leadingContent = {
                             Icon(
@@ -767,7 +794,7 @@ fun HomeScreen(
     moveTarget?.let { document ->
         AlertDialog(
             onDismissRequest = { moveTarget = null },
-            title = { Text("Sposta in area di lavoro") },
+            title = { Text(stringResource(R.string.move_to_workspace)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     uiState.workspaces.forEach { workspace ->
@@ -785,16 +812,16 @@ fun HomeScreen(
                                 selected = document.workspace == workspace || document.folder == workspace,
                                 onClick = null
                             )
-                            Text(workspace)
+                            Text(workspaceDisplayName(workspace))
                         }
                     }
                     TextButton(onClick = { newWorkspaceTarget = document; moveTarget = null }) {
-                        Text("+ Nuova area di lavoro")
+                        Text(stringResource(R.string.add_new_workspace))
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { moveTarget = null }) { Text("Annulla") }
+                TextButton(onClick = { moveTarget = null }) { Text(stringResource(R.string.cancel)) }
             },
             dismissButton = {}
         )
@@ -809,11 +836,11 @@ fun HomeScreen(
 
     newWorkspaceTarget?.let { document ->
         WorkspaceNameDialog(
-            title = "Nuova area di lavoro",
+            title = stringResource(R.string.new_workspace),
             initialValue = "",
             existing = existingWorkspaces,
             isRename = false,
-            confirmLabel = "Crea e sposta",
+            confirmLabel = stringResource(R.string.create_and_move),
             onDismiss = { newWorkspaceTarget = null },
             onConfirm = { name ->
                 newWorkspaceTarget = null
@@ -824,11 +851,11 @@ fun HomeScreen(
 
     if (showCreateWorkspace) {
         WorkspaceNameDialog(
-            title = "Nuova area di lavoro",
+            title = stringResource(R.string.new_workspace),
             initialValue = "",
             existing = existingWorkspaces,
             isRename = false,
-            confirmLabel = "Crea",
+            confirmLabel = stringResource(R.string.create),
             onDismiss = { showCreateWorkspace = false },
             onConfirm = { name ->
                 showCreateWorkspace = false
@@ -839,7 +866,7 @@ fun HomeScreen(
 
     renameWorkspaceTarget?.let { oldName ->
         WorkspaceNameDialog(
-            title = "Rinomina area di lavoro",
+            title = stringResource(R.string.rename_workspace),
             initialValue = oldName,
             existing = existingWorkspaces.filter { it.displayName != oldName },
             isRename = true,
@@ -857,7 +884,7 @@ fun HomeScreen(
 @Composable
 private fun BottomAction(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
+    @androidx.annotation.StringRes label: Int,
     highlighted: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -880,16 +907,16 @@ private fun BottomAction(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    icon, contentDescription = label, tint = tint,
+                    icon, contentDescription = stringResource(label), tint = tint,
                     modifier = Modifier.size(26.dp)
                 )
             }
         } else {
-            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(24.dp))
+            Icon(icon, contentDescription = stringResource(label), tint = tint, modifier = Modifier.size(24.dp))
         }
         Text(
-            label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+            stringResource(label),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
             color = tint,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -1057,39 +1084,39 @@ private fun DocumentCard(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.MoreVert,
-                        contentDescription = "Azioni documento",
+                        contentDescription = stringResource(R.string.document_actions),
                         tint = Color.White
                     )
                 }
                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                     // In cima: modifica (editor/dettaglio multipagina).
                     DropdownMenuItem(
-                        text = { Text("Modifica") },
+                        text = { Text(stringResource(R.string.edit)) },
                         leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
                         onClick = { menuExpanded = false; onEdit() }
                     )
                     DropdownMenuItem(
-                        text = { Text("Rinomina") },
+                        text = { Text(stringResource(R.string.rename)) },
                         leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
                         onClick = { menuExpanded = false; onRename() }
                     )
                     DropdownMenuItem(
-                        text = { Text("Sposta in area di lavoro") },
+                        text = { Text(stringResource(R.string.move_to_workspace)) },
                         leadingIcon = { Icon(Icons.Filled.Folder, contentDescription = null) },
                         onClick = { menuExpanded = false; onMoveRequest(document) }
                     )
                     DropdownMenuItem(
-                        text = { Text("Esporta e condividi PDF") },
+                        text = { Text(stringResource(R.string.export_and_share_pdf)) },
                         leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
                         onClick = { menuExpanded = false; onExport() }
                     )
                     DropdownMenuItem(
-                        text = { Text("Salva su telefono") },
+                        text = { Text(stringResource(R.string.save_to_phone)) },
                         leadingIcon = { Icon(Icons.Filled.Download, contentDescription = null) },
                         onClick = { menuExpanded = false; onSaveToPhone(document) }
                     )
                     DropdownMenuItem(
-                        text = { Text("Elimina", color = MaterialTheme.colorScheme.error) },
+                        text = { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) },
                         leadingIcon = {
                             Icon(
                                 Icons.Filled.Delete,
@@ -1117,7 +1144,7 @@ private fun DocumentCard(
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "${document.pageCount} ${if (document.pageCount == 1) "pagina" else "pagine"} · ${document.workspace.ifBlank { document.folder }}",
+                    text = "${pluralStringResource(R.plurals.pages_count, document.pageCount, document.pageCount)} · ${workspaceDisplayName(document.workspace.ifBlank { document.folder })}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1142,6 +1169,23 @@ private fun DocumentCard(
             }
         }
     }
+}
+
+/** Nome mostrato per un'area: valori noti localizzati, gli altri invariati. */
+@Composable
+private fun workspaceDisplayName(folder: String): String = when (folder) {
+    HomeViewModel.FOLDER_ALL -> stringResource(R.string.all)
+    "Generale" -> stringResource(R.string.workspace_general)
+    "Ricevute" -> stringResource(R.string.workspace_receipts)
+    "Contratti" -> stringResource(R.string.workspace_contracts)
+    "Note" -> stringResource(R.string.workspace_notes)
+    else -> folder
+}
+
+private fun sortLabelRes(order: DocumentSortOrder): Int = when (order) {
+    DocumentSortOrder.RECENT -> R.string.sort_recent
+    DocumentSortOrder.ALPHABETICAL -> R.string.sort_alphabetical
+    DocumentSortOrder.SIZE -> R.string.sort_size
 }
 
 /** Copia l'immagine scelta (content://) in filesDir/scans/pending, pronta per il crop. */

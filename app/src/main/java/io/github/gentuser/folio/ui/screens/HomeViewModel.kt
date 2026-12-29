@@ -1,6 +1,7 @@
 package io.github.gentuser.folio.ui.screens
 
 import android.app.Application
+import io.github.gentuser.folio.R
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -8,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import io.github.gentuser.folio.data.local.DocumentEntity
 import io.github.gentuser.folio.data.model.WorkspaceUtils
 import io.github.gentuser.folio.data.repository.DocumentRepository
+import io.github.gentuser.folio.domain.OcrIndexer
 import io.github.gentuser.folio.domain.PdfExporter
 import io.github.gentuser.folio.data.model.PdfQuality
 import kotlinx.coroutines.Dispatchers
@@ -71,6 +73,9 @@ class HomeViewModel(
         // Controllo di sicurezza all'avvio: niente card fantasma a 0 pagine.
         viewModelScope.launch { runCatching { repository.deleteOrphanDocuments() } }
         viewModelScope.launch { runCatching { repository.ensureDefaultWorkspaces() } }
+        // OCR on-device in background: rende il testo delle pagine
+        // cercabile dalla barra di ricerca (solo documenti mai indicizzati).
+        viewModelScope.launch { runCatching { OcrIndexer.indexUnindexed(repository) } }
         // Se l'area selezionata viene eliminata (es. da Impostazioni),
         // torna automaticamente a "Tutti".
         viewModelScope.launch {
@@ -101,7 +106,8 @@ class HomeViewModel(
             .filter {
                 query.isBlank() ||
                     it.title.contains(query, ignoreCase = true) ||
-                    it.tags.contains(query, ignoreCase = true)
+                    it.tags.contains(query, ignoreCase = true) ||
+                    it.ocrText.contains(query, ignoreCase = true)
             }
             .sortedBySortOrder(sortOrder)
         HomeUiState(
@@ -151,7 +157,7 @@ class HomeViewModel(
     fun renameDocument(id: Long, title: String) {
         viewModelScope.launch {
             runCatching { repository.renameDocument(id, title) }
-                .onFailure { statusFlow.value = "Rinomina non riuscita" }
+                .onFailure { statusFlow.value = application.getString(R.string.rename_failed) }
         }
     }
 
@@ -189,18 +195,63 @@ class HomeViewModel(
             }
             clearSelection()
             statusFlow.value = if (failed == 0) {
-                "${ids.size} ${if (ids.size == 1) "documento eliminato" else "documenti eliminati"}"
+                application.getString(R.string.deleted_count, ids.size)
             } else {
-                "Eliminazione parziale: $failed documenti non eliminati"
+                application.getString(R.string.partial_delete, failed)
             }
+        }
+    }
+
+    /**
+     * Unione PDF: fonde le pagine di tutti i documenti selezionati
+     * (almeno 2) in un unico PDF, nell'ordine corrente della lista,
+     * e apre il Share Sheet con il risultato. La selezione viene
+     * svuotata solo in caso di successo, cosi' un errore puo' essere
+     * riprovato senza riselsezionare.
+     */
+    fun mergeSelected() {
+        val ids = selectionFlow.value
+        if (ids.size < 2 || exportingFlow.value) return
+        viewModelScope.launch {
+            exportingFlow.value = true
+            statusFlow.value = null
+            runCatching {
+                val documents = repository.getAllDocuments()
+                    .filter { it.id in ids }
+                    .sortedBySortOrder(sortFlow.value)
+                require(documents.size >= 2) {
+                    application.getString(R.string.merge_requires_two)
+                }
+                val withPages = documents.map { document ->
+                    val pages = repository.getPages(document.id)
+                    require(pages.isNotEmpty()) {
+                        application.getString(R.string.document_empty_short)
+                    }
+                    document to pages
+                }
+                val fileName = "folio-unione-" + java.time.LocalDateTime.now()
+                    .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd-HHmm", java.util.Locale.getDefault()))
+                    .let { "$it.pdf" }
+                val file = PdfExporter.merge(
+                    context = application,
+                    documentsWithPages = withPages,
+                    quality = PdfQuality.MEDIUM,
+                    outputFile = repository.exportFileNamed(fileName)
+                )
+                val totalPages = withPages.sumOf { it.second.size }
+                statusFlow.value = application.getString(R.string.merge_success, file.name, totalPages)
+                clearSelection()
+                PdfExporter.sharePdf(application, file)
+            }.onFailure { statusFlow.value = application.getString(R.string.merge_failed) }
+            exportingFlow.value = false
         }
     }
 
     fun deleteDocument(document: DocumentEntity) {
         viewModelScope.launch {
             runCatching { repository.deleteDocumentWithPages(document.id) }
-                .onFailure { statusFlow.value = "Eliminazione non riuscita" }
-                .onSuccess { statusFlow.value = "\"${document.title}\" eliminato" }
+                .onFailure { statusFlow.value = application.getString(R.string.delete_failed) }
+                .onSuccess { statusFlow.value = application.getString(R.string.document_deleted_named, document.title) }
         }
     }
 
@@ -208,10 +259,10 @@ class HomeViewModel(
     fun moveDocument(document: DocumentEntity, targetWorkspace: String) {
         viewModelScope.launch {
             runCatching { repository.moveDocumentToWorkspace(document.id, targetWorkspace) }
-                .onFailure { statusFlow.value = "Spostamento non riuscito" }
+                .onFailure { statusFlow.value = application.getString(R.string.move_failed) }
                 .onSuccess { moved ->
-                    if (moved) statusFlow.value = "Spostato in $targetWorkspace"
-                    else statusFlow.value = "Documento non trovato"
+                    if (moved) statusFlow.value = application.getString(R.string.moved_to, targetWorkspace)
+                    else statusFlow.value = application.getString(R.string.document_not_found_short)
                 }
         }
     }
@@ -221,10 +272,10 @@ class HomeViewModel(
         viewModelScope.launch {
             when (val result = runCatching { repository.createWorkspace(name) }.getOrNull()) {
                 is DocumentRepository.WorkspaceResult.Success ->
-                    statusFlow.value = "Area di lavoro \"${result.workspace.displayName}\" creata"
+                    statusFlow.value = application.getString(R.string.workspace_created, result.workspace.displayName)
                 is DocumentRepository.WorkspaceResult.Error ->
-                    statusFlow.value = result.message
-                null -> statusFlow.value = "Creazione area di lavoro non riuscita"
+                    statusFlow.value = application.getString(result.messageRes)
+                null -> statusFlow.value = application.getString(R.string.workspace_create_failed)
             }
         }
     }
@@ -236,8 +287,8 @@ class HomeViewModel(
                 is DocumentRepository.WorkspaceResult.Success ->
                     moveDocument(document, result.workspace.displayName)
                 is DocumentRepository.WorkspaceResult.Error ->
-                    statusFlow.value = result.message
-                null -> statusFlow.value = "Creazione area di lavoro non riuscita"
+                    statusFlow.value = application.getString(result.messageRes)
+                null -> statusFlow.value = application.getString(R.string.workspace_create_failed)
             }
         }
     }
@@ -250,11 +301,11 @@ class HomeViewModel(
             }.getOrNull()) {
                 is DocumentRepository.WorkspaceResult.Success -> {
                     if (folderFlow.value == oldName) folderFlow.value = result.workspace.displayName
-                    statusFlow.value = "Area di lavoro rinominata"
+                    statusFlow.value = application.getString(R.string.workspace_renamed)
                 }
                 is DocumentRepository.WorkspaceResult.Error ->
-                    statusFlow.value = result.message
-                null -> statusFlow.value = "Impossibile rinominare la cartella."
+                    statusFlow.value = application.getString(result.messageRes)
+                null -> statusFlow.value = application.getString(R.string.rename_folder_failed)
             }
         }
     }
@@ -270,7 +321,7 @@ class HomeViewModel(
             statusFlow.value = null
             runCatching {
                 val pages = repository.getPages(document.id)
-                require(pages.isNotEmpty()) { "Documento vuoto" }
+                require(pages.isNotEmpty()) { application.getString(R.string.document_empty_short) }
                 val file = PdfExporter.export(
                     context = application,
                     document = document,
@@ -280,11 +331,11 @@ class HomeViewModel(
                 withContext(Dispatchers.IO) {
                     application.contentResolver.openOutputStream(uri)?.use { out ->
                         file.inputStream().use { input -> input.copyTo(out) }
-                    } ?: error("Impossibile scrivere nella destinazione selezionata")
+                    } ?: error(application.getString(R.string.save_destination_unavailable))
                 }
                 repository.recomputeDocumentSize(document.id)
-                statusFlow.value = "PDF salvato: ${file.name}"
-            }.onFailure { statusFlow.value = "Salvataggio PDF non riuscito" }
+                statusFlow.value = application.getString(R.string.pdf_saved_to, file.name)
+            }.onFailure { statusFlow.value = application.getString(R.string.save_pdf_failed_short) }
             exportingFlow.value = false
         }
     }
@@ -297,7 +348,7 @@ class HomeViewModel(
             statusFlow.value = null
             runCatching {
                 val pages = repository.getPages(document.id)
-                require(pages.isNotEmpty()) { "Documento vuoto" }
+                require(pages.isNotEmpty()) { application.getString(R.string.document_empty_short) }
                 val file = PdfExporter.export(
                     context = application,
                     document = document,
@@ -306,7 +357,7 @@ class HomeViewModel(
                 )
                 repository.recomputeDocumentSize(document.id)
                 PdfExporter.sharePdf(application, file)
-            }.onFailure { statusFlow.value = "Esportazione PDF non riuscita" }
+            }.onFailure { statusFlow.value = application.getString(R.string.export_failed_short) }
             exportingFlow.value = false
         }
     }

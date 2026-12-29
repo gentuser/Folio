@@ -95,6 +95,15 @@ interface DocumentDao {
     )
     suspend fun updateTags(documentId: Long, tags: String, timestamp: Long = System.currentTimeMillis())
 
+    @Query(
+        "UPDATE documents SET ocrText = :ocrText, ocrIndexed = 1 WHERE id = :documentId"
+    )
+    suspend fun updateOcrText(documentId: Long, ocrText: String)
+
+    /** Documenti mai indicizzati OCR: elaborati in background da Home/OcrIndexer. */
+    @Query("SELECT * FROM documents WHERE ocrIndexed = 0 ORDER BY updatedAt DESC")
+    suspend fun getDocumentsNeedingOcr(): List<DocumentEntity>
+
     @Query("SELECT * FROM pages WHERE documentId = :documentId ORDER BY pageIndex ASC")
     fun observePages(documentId: Long): Flow<List<PageEntity>>
 

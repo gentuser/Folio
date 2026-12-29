@@ -38,7 +38,9 @@ import kotlin.math.max
 fun DocumentThumbnail(
     path: String?,
     modifier: Modifier = Modifier,
-    contentDescription: String? = null
+    contentDescription: String? = null,
+    /** Rapporto larghezza/altezza della miniatura (default ritratto 0.72). */
+    aspectRatio: Float = 0.72f
 ) {
     var bitmap by remember(path) { mutableStateOf<Bitmap?>(null) }
     val context = LocalContext.current
@@ -55,7 +57,7 @@ fun DocumentThumbnail(
     val shape = RoundedCornerShape(12.dp)
     Box(
         modifier = modifier
-            .aspectRatio(0.72f)
+            .aspectRatio(aspectRatio)
             .clip(shape)
             .background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center
@@ -80,7 +82,7 @@ fun DocumentThumbnail(
 }
 
 fun formatDate(timestamp: Long): String =
-    SimpleDateFormat("d MMM yyyy, HH:mm", Locale.ITALIAN).format(Date(timestamp))
+    SimpleDateFormat("d MMM yyyy, HH:mm", Locale.getDefault()).format(Date(timestamp))
 
 /** Dimensione in byte formattata per la UI: `512 B`, `1.4 MB`, `2.0 GB`. */
 fun formatFileSize(bytes: Long): String = when {

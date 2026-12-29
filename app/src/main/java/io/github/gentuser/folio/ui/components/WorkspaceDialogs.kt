@@ -14,6 +14,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.stringResource
+import io.github.gentuser.folio.R
 import io.github.gentuser.folio.data.model.WorkspaceNameValidator
 
 /**
@@ -23,6 +25,13 @@ import io.github.gentuser.folio.data.model.WorkspaceNameValidator
  * cartella su disco verra' rinominata nel nuovo `folderName`.
  * La validazione autoritativa resta nel repository.
  */
+/** Risorsa localizzata per un motivo di rifiuto della validazione. */
+fun errorReasonRes(reason: WorkspaceNameValidator.ErrorReason): Int = when (reason) {
+    WorkspaceNameValidator.ErrorReason.INVALID -> R.string.err_workspace_invalid
+    WorkspaceNameValidator.ErrorReason.DUPLICATE -> R.string.err_workspace_duplicate
+    WorkspaceNameValidator.ErrorReason.FOLDER_COLLISION -> R.string.err_workspace_folder_collision
+}
+
 @Composable
 fun WorkspaceNameDialog(
     title: String,
@@ -30,12 +39,12 @@ fun WorkspaceNameDialog(
     existing: List<WorkspaceNameValidator.ExistingWorkspace>,
     isRename: Boolean,
     oldFolderName: String? = null,
-    confirmLabel: String = "Salva",
+    confirmLabel: String = "",
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
     var draft by remember { mutableStateOf(initialValue) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<WorkspaceNameValidator.ErrorReason?>(null) }
     val folderPreview = WorkspaceNameValidator.folderNameFor(draft)
         .takeIf { it.isNotBlank() }
 
@@ -47,18 +56,17 @@ fun WorkspaceNameDialog(
                 OutlinedTextField(
                     value = draft,
                     onValueChange = { draft = it; error = null },
-                    label = { Text("Nome area di lavoro") },
+                    label = { Text(stringResource(R.string.workspace_name)) },
                     singleLine = true,
                     isError = error != null,
                     supportingText = if (error != null) {
-                        { Text(error!!, color = androidx.compose.material3.MaterialTheme.colorScheme.error) }
+                        { Text(stringResource(errorReasonRes(error!!)), color = androidx.compose.material3.MaterialTheme.colorScheme.error) }
                     } else null
                 )
                 if (isRename && folderPreview != null && folderPreview != oldFolderName) {
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        text = "Attenzione: rinominando l'area di lavoro, anche la cartella " +
-                            "di posizione su disco verrà rinominata in \"$folderPreview\".",
+                        text = stringResource(R.string.rename_warning, folderPreview),
                         style = androidx.compose.material3.MaterialTheme.typography.bodySmall
                     )
                 }
@@ -68,12 +76,12 @@ fun WorkspaceNameDialog(
             TextButton(onClick = {
                 when (val result = WorkspaceNameValidator.validate(draft, existing)) {
                     is WorkspaceNameValidator.ValidationResult.Valid -> onConfirm(result.displayName)
-                    is WorkspaceNameValidator.ValidationResult.Invalid -> error = result.error
+                    is WorkspaceNameValidator.ValidationResult.Invalid -> error = result.reason
                 }
-            }) { Text(confirmLabel) }
+            }) { Text(if (confirmLabel.isBlank()) stringResource(R.string.save) else confirmLabel) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Annulla") }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
         }
     )
 }

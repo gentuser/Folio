@@ -182,6 +182,54 @@ class ScanGeometryTest {
     }
 
     @Test
+    fun `NormalizedRect corners are TL TR BR BL in order`() {
+        val rect = ScanGeometry.NormalizedRect(0.1f, 0.2f, 0.9f, 0.8f)
+        assertEquals(
+            listOf(
+                ScanCorner(0.1f, 0.2f), ScanCorner(0.9f, 0.2f),
+                ScanCorner(0.9f, 0.8f), ScanCorner(0.1f, 0.8f)
+            ),
+            rect.corners()
+        )
+    }
+
+    @Test
+    fun `NormalizedRect scales to pixel ContentRect`() {
+        val scaled = ScanGeometry.NormalizedRect(0.25f, 0.5f, 0.75f, 0.75f)
+            .toContentRect(400f, 200f)
+        assertEquals(100f, scaled.left, 0.0001f)
+        assertEquals(100f, scaled.top, 0.0001f)
+        assertEquals(200f, scaled.width, 0.0001f)
+        assertEquals(50f, scaled.height, 0.0001f)
+    }
+
+    @Test
+    fun `quadPoint interpolates bilinearly inside the crop quad`() {
+        val corners = listOf(
+            io.github.gentuser.folio.data.model.ScanCorner(0.1f, 0.2f),
+            io.github.gentuser.folio.data.model.ScanCorner(0.9f, 0.2f),
+            io.github.gentuser.folio.data.model.ScanCorner(0.9f, 0.8f),
+            io.github.gentuser.folio.data.model.ScanCorner(0.1f, 0.8f)
+        )
+        val center = ScanGeometry.quadPoint(corners, 0.5f, 0.5f)
+        assertEquals(0.5f, center.x, 0.0001f)
+        assertEquals(0.5f, center.y, 0.0001f)
+        val topLeft = ScanGeometry.quadPoint(corners, 0f, 0f)
+        assertEquals(0.1f, topLeft.x, 0.0001f)
+        assertEquals(0.2f, topLeft.y, 0.0001f)
+    }
+
+    @Test
+    fun `OverlayTransform clamps position and scale`() {
+        val t = io.github.gentuser.folio.data.model.OverlayTransform()
+        assertEquals(1f, t.movedBy(2f, 2f).centerX, 0.0001f)
+        assertEquals(0f, t.movedBy(-2f, -2f).centerY, 0.0001f)
+        assertEquals(1.0f, t.scaledBy(10f, 0.05f, 1.0f).scale, 0.0001f)
+        assertEquals(0.05f, t.scaledBy(0.001f, 0.05f, 1.0f).scale, 0.0001f)
+        assertEquals(10f, t.rotatedBy(370f).rotationDegrees, 0.0001f)
+    }
+
+    @Test
     fun `guideRect uses shared 6 percent x and 12 percent y insets`() {
         val rect = ScanGeometry.guideRect(1000f, 2000f)
         assertEquals(60f, rect.left, 0.001f)

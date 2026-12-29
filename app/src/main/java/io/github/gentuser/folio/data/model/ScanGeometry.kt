@@ -22,6 +22,60 @@ object ScanGeometry {
     /** Inset verticale della cornice, frazione dell'altezza vista. */
     const val GUIDE_INSET_Y_FRACTION = 0.12f
 
+    /**
+     * Punto del quad di ritaglio (vertici ordinati TL, TR, BR, BL) alla
+     * posizione frazionaria ([u], [v]) interpolata bilineare: approssima
+     * la mappa pagina -> sorgente per l'anteprima degli overlay, il cui
+     * riferimento vero e' la pagina warpata. Per quad quasi rettangolari
+     * (il default dritto) coincide con la prospettiva; al salvataggio
+     * gli overlay vengono fusi in coordinate pagina esatte.
+     */
+    fun quadPoint(corners: List<ScanCorner>, u: Float, v: Float): ScanCorner {
+        val ordered = ScanCorner.ordered(corners)
+        fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t.coerceIn(0f, 1f)
+        return ScanCorner(
+            x = lerp(
+                lerp(ordered[0].x, ordered[1].x, u),
+                lerp(ordered[3].x, ordered[2].x, u),
+                v
+            ),
+            y = lerp(
+                lerp(ordered[0].y, ordered[1].y, u),
+                lerp(ordered[3].y, ordered[2].y, u),
+                v
+            )
+        )
+    }
+
+    /**
+     * Rettangolo normalizzato (0f..1f) rispetto a un container: usato per
+     * consegnare all'editor la cornice guida esattamente come vista in
+     * fotocamera, indipendentemente dalle dimensioni in pixel del preview.
+     */
+    data class NormalizedRect(
+        val left: Float,
+        val top: Float,
+        val right: Float,
+        val bottom: Float
+    ) {
+        /** Rettangolo in pixel per un container di [width] x [height]. */
+        fun toContentRect(width: Float, height: Float): ContentRect = ContentRect(
+            left = left * width,
+            top = top * height,
+            width = (right - left) * width,
+            height = (bottom - top) * height,
+            scale = 1f
+        )
+
+        /** I 4 angoli (TL, TR, BR, BL) in coordinate normalizzate. */
+        fun corners(): List<ScanCorner> = listOf(
+            ScanCorner(left, top),
+            ScanCorner(right, top),
+            ScanCorner(right, bottom),
+            ScanCorner(left, bottom)
+        )
+    }
+
     /** Rettangolo (in pixel del container) occupato dall'immagine scalata. */
     data class ContentRect(
         val left: Float,

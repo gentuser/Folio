@@ -29,6 +29,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -49,14 +50,20 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.gentuser.folio.R
+import io.github.gentuser.folio.data.model.PdfQuality
 import io.github.gentuser.folio.data.model.WorkspaceNameValidator
 import io.github.gentuser.folio.data.repository.DocumentRepository
+import io.github.gentuser.folio.ui.components.DocumentThumbnail
+import io.github.gentuser.folio.ui.components.PdfQualitySlider
 import io.github.gentuser.folio.ui.components.WorkspaceNameDialog
 import io.github.gentuser.folio.ui.components.formatFileSize
+import io.github.gentuser.folio.ui.components.pluralStringResource
 import kotlinx.coroutines.launch
 
 /**
@@ -68,7 +75,10 @@ import kotlinx.coroutines.launch
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,
-    viewModel: SettingsViewModel
+    viewModel: SettingsViewModel,
+    scanSessionViewModel: ScanSessionViewModel,
+    onScanSignature: () -> Unit = {},
+    onImportSignature: (java.io.File) -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val importProgress by viewModel.importProgress.collectAsState()
@@ -90,7 +100,37 @@ fun SettingsScreen(
             viewModel.importFromTree(treeUri)
         }
     }
+    var showSignatureHint by remember { mutableStateOf(false) }
+    var showDeleteSignatureConfirm by remember { mutableStateOf(false) }
+    // Import firma: copia in pending e apre l'editor in modalita'
+    // firma (ritaglio + filtro), non elaborazione alla cieca.
+    val signatureImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val file = viewModel.copySignatureImport(uri)
+                if (file != null) onImportSignature(file)
+                else snackbarHostState.showSnackbar(context.getString(R.string.cannot_read_image))
+            }
+        }
+    }
+    val signatureExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("image/png")
+    ) { uri -> if (uri != null) viewModel.exportSignature(uri) }
+    // Firma salvata in editor: conferma e stato aggiornato.
+    val signatureSaved by scanSessionViewModel.signatureSaved.collectAsState()
+    LaunchedEffect(signatureSaved) {
+        if (signatureSaved) {
+            scanSessionViewModel.setSignatureSaved(false)
+            viewModel.refresh()
+            snackbarHostState.showSnackbar(context.getString(R.string.signature_saved))
+        }
+    }
     var showCreateWorkspace by remember { mutableStateOf(false) }
+    // Qualita' PDF di default (generale, senza documento specifico):
+    // lo slider mostra la stima per singola pagina.
+    var pdfQuality by remember { mutableStateOf(PdfQuality.MEDIUM) }
     var renameTarget by remember { mutableStateOf<DocumentRepository.WorkspaceStat?>(null) }
     var deleteTarget by remember { mutableStateOf<DocumentRepository.WorkspaceStat?>(null) }
     var confirmDeleteAllTarget by remember { mutableStateOf<DocumentRepository.WorkspaceStat?>(null) }
@@ -106,14 +146,28 @@ fun SettingsScreen(
         uiState.statusMessage?.let { snackbarHostState.showSnackbar(it) }
     }
 
+    /** Condivisione di `signature.png` (trasparente) via FileProvider. */
+    fun shareSignature() {
+        val file = viewModel.signatureFile() ?: return
+        val uri = androidx.core.content.FileProvider.getUriForFile(
+            context, "${context.packageName}.fileprovider", file
+        )
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "image/png"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, null))
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("Impostazioni") },
+                title = { Text(stringResource(R.string.settings)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Indietro")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
                     }
                 }
             )
@@ -134,12 +188,12 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    "Archivio e Aree di Lavoro",
+                    stringResource(R.string.archive_and_workspaces),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    "Percorso base sul dispositivo:",
+                    stringResource(R.string.base_path),
                     style = MaterialTheme.typography.labelLarge
                 )
                 Text(
@@ -149,15 +203,94 @@ fun SettingsScreen(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    "Documenti e PDF sono salvati in filesDir (persistente tra " +
-                        "gli aggiornamenti dell'app); cacheDir e' usata solo per " +
-                        "i file temporanei della sessione in corso.",
+                    stringResource(R.string.storage_persistence_text),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Button(onClick = { showCreateWorkspace = true }) {
                     Icon(Icons.Filled.Add, contentDescription = null)
-                    Text("Nuova area di lavoro")
+                    Text(stringResource(R.string.new_workspace))
+                }
+                // Qualita' PDF predefinita: slider a 5 tacche, stima
+                // per pagina (nessun documento specifico in contesto).
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text(
+                            stringResource(R.string.quality_pdf),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        PdfQualitySlider(
+                            quality = pdfQuality,
+                            onQualityChange = { pdfQuality = it },
+                            pageCount = null
+                        )
+                    }
+                }
+                // Firma personale: scattata/importata qui, applicata in
+                // modifica e fusa al salvataggio finale.
+                Card(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { showSignatureHint = true }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(12.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.Edit,
+                            contentDescription = null,
+                            modifier = Modifier.padding(end = 12.dp)
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                stringResource(
+                                    if (uiState.hasSignature) R.string.edit_signature
+                                    else R.string.add_signature
+                                ),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                stringResource(R.string.signature_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (uiState.hasSignature) {
+                            DocumentThumbnail(
+                                path = "signature.png",
+                                modifier = Modifier
+                                    .padding(start = 8.dp)
+                                    .height(48.dp),
+                                contentDescription = null
+                            )
+                        }
+                    }
+                    if (uiState.hasSignature) {
+                        // Esportazione/condivisione della firma salvata
+                        // (PNG con sfondo trasparente).
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(
+                                start = 12.dp, end = 12.dp, bottom = 12.dp
+                            )
+                        ) {
+                            OutlinedButton(
+                                onClick = { signatureExportLauncher.launch("firma.png") },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(stringResource(R.string.export_signature))
+                            }
+                            OutlinedButton(
+                                onClick = { shareSignature() },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(stringResource(R.string.share_signature))
+                            }
+                        }
+                    }
                 }
                 // Importazione in blocco (es. CamScanner): cartella SAF,
                 // nessun permesso MANAGE_EXTERNAL_STORAGE richiesto.
@@ -177,15 +310,68 @@ fun SettingsScreen(
                         )
                         Column(Modifier.weight(1f)) {
                             Text(
-                                "Importa da CamScanner",
+                                stringResource(R.string.import_camscanner),
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                "Importa in blocco PDF e immagini dalla cartella di esportazione",
+                                stringResource(R.string.import_camscanner_subtitle),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                    }
+                }
+                // Lingua: "" segue il sistema, altrimenti tag BCP 47.
+                // La scelta viene applicata da FolioApplication al riavvio
+                // dell'Activity (recreate).
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text(
+                            stringResource(R.string.language),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        val prefs = context.getSharedPreferences(
+                            io.github.gentuser.folio.FolioApplication.PREFS_NAME,
+                            android.content.Context.MODE_PRIVATE
+                        )
+                        var selectedLanguage by remember {
+                            mutableStateOf(prefs.getString(io.github.gentuser.folio.FolioApplication.PREF_LANGUAGE, "") ?: "")
+                        }
+                        listOf(
+                            "" to stringResource(R.string.language_system),
+                            "it" to "Italiano",
+                            "en" to "English",
+                            "fr" to "Français",
+                            "es" to "Español",
+                            "pt" to "Português",
+                            "de" to "Deutsch"
+                        ).forEach { (tag, name) ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (selectedLanguage != tag) {
+                                            selectedLanguage = tag
+                                            prefs.edit()
+                                                .putString(
+                                                    io.github.gentuser.folio.FolioApplication.PREF_LANGUAGE,
+                                                    tag
+                                                )
+                                                .apply()
+                                            (context as? android.app.Activity)?.recreate()
+                                        }
+                                    }
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                androidx.compose.material3.RadioButton(
+                                    selected = selectedLanguage == tag,
+                                    onClick = null
+                                )
+                                Text(name, style = MaterialTheme.typography.bodyMedium)
+                            }
                         }
                     }
                 }
@@ -206,18 +392,18 @@ fun SettingsScreen(
                                 IconButton(onClick = { renameTarget = stat }) {
                                     Icon(
                                         Icons.Outlined.Edit,
-                                        contentDescription = "Rinomina area di lavoro"
+                                        contentDescription = stringResource(R.string.rename_workspace)
                                     )
                                 }
                                 IconButton(
                                     onClick = {
                                         clipboardManager.setText(AnnotatedString(stat.directoryPath))
-                                        scope.launch { snackbarHostState.showSnackbar("Percorso copiato") }
+                                        scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.path_copied)) }
                                     }
                                 ) {
                                     Icon(
                                         Icons.Filled.ContentCopy,
-                                        contentDescription = "Copia percorso"
+                                        contentDescription = stringResource(R.string.copy_path)
                                     )
                                 }
                                 // "Generale" (predefinita) non e' eliminabile.
@@ -225,7 +411,7 @@ fun SettingsScreen(
                                     IconButton(onClick = { deleteTarget = stat }) {
                                         Icon(
                                             Icons.Outlined.Delete,
-                                            contentDescription = "Elimina area di lavoro",
+                                            contentDescription = stringResource(R.string.delete_workspace),
                                             tint = MaterialTheme.colorScheme.error
                                         )
                                     }
@@ -240,7 +426,7 @@ fun SettingsScreen(
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                "${stat.documentCount} ${if (stat.documentCount == 1) "documento" else "documenti"} · ${formatFileSize(stat.totalSizeBytes)}",
+                                "${pluralStringResource(R.plurals.documents_count_plural, stat.documentCount, stat.documentCount)} · ${formatFileSize(stat.totalSizeBytes)}",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
@@ -253,9 +439,9 @@ fun SettingsScreen(
     if (showImportHint) {
         AlertDialog(
             onDismissRequest = { showImportHint = false },
-            title = { Text("Importa da CamScanner") },
+            title = { Text(stringResource(R.string.import_camscanner)) },
             text = {
-                Text("Seleziona la cartella CamScanner (es. Documenti/CamScanner o Download). Verranno importati PDF e immagini, saltando i duplicati.")
+                Text(stringResource(R.string.import_hint))
             },
             confirmButton = {
                 TextButton(
@@ -263,10 +449,10 @@ fun SettingsScreen(
                         showImportHint = false
                         importFolderLauncher.launch(null)
                     }
-                ) { Text("Scegli cartella") }
+                ) { Text(stringResource(R.string.choose_folder)) }
             },
             dismissButton = {
-                TextButton(onClick = { showImportHint = false }) { Text("Annulla") }
+                TextButton(onClick = { showImportHint = false }) { Text(stringResource(R.string.cancel)) }
             }
         )
     }
@@ -275,7 +461,7 @@ fun SettingsScreen(
     importProgress?.let { progress ->
         AlertDialog(
             onDismissRequest = {},
-            title = { Text("Importazione in corso") },
+            title = { Text(stringResource(R.string.import_in_progress)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     LinearProgressIndicator(
@@ -286,9 +472,9 @@ fun SettingsScreen(
                     )
                     Text(
                         if (progress.total > 0) {
-                            "Importazione ${progress.done} / ${progress.total}..."
+                            stringResource(R.string.import_progress, progress.done, progress.total)
                         } else {
-                            "Scansione cartella..."
+                            stringResource(R.string.scanning_folder)
                         }
                     )
                 }
@@ -298,13 +484,84 @@ fun SettingsScreen(
         )
     }
 
+    if (showSignatureHint) {
+        AlertDialog(
+            onDismissRequest = { showSignatureHint = false },
+            title = {
+                Text(
+                    stringResource(
+                        if (uiState.hasSignature) R.string.edit_signature
+                        else R.string.add_signature
+                    )
+                )
+            },
+            text = {
+                Column {
+                    Text(
+stringResource(R.string.signature_intro)
+                    )
+                    if (uiState.hasSignature) {
+                        Spacer(Modifier.height(12.dp))
+                        TextButton(
+                            onClick = {
+                                showSignatureHint = false
+                                showDeleteSignatureConfirm = true
+                            },
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error
+                            )
+                        ) { Text(stringResource(R.string.delete_signature)) }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showSignatureHint = false
+                    onScanSignature()
+                }) { Text(stringResource(R.string.scan_signature)) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showSignatureHint = false
+                    signatureImportLauncher.launch(
+                        androidx.activity.result.PickVisualMediaRequest(
+                            ActivityResultContracts.PickVisualMedia.ImageOnly
+                        )
+                    )
+                }) { Text(stringResource(R.string.import_signature)) }
+            }
+        )
+    }
+
+    if (showDeleteSignatureConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteSignatureConfirm = false },
+            title = { Text(stringResource(R.string.delete_signature)) },
+            text = { Text(stringResource(R.string.signature_delete_confirm)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteSignatureConfirm = false
+                        viewModel.deleteSignature()
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    )
+                ) { Text(stringResource(R.string.delete_signature)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteSignatureConfirm = false }) { Text(stringResource(R.string.cancel)) }
+            }
+        )
+    }
+
     if (showCreateWorkspace) {
         WorkspaceNameDialog(
-            title = "Nuova area di lavoro",
+            title = stringResource(R.string.new_workspace),
             initialValue = "",
             existing = existingWorkspaces,
             isRename = false,
-            confirmLabel = "Crea",
+            confirmLabel = stringResource(R.string.create),
             onDismiss = { showCreateWorkspace = false },
             onConfirm = { name ->
                 showCreateWorkspace = false
@@ -315,7 +572,7 @@ fun SettingsScreen(
 
     renameTarget?.let { stat ->
         WorkspaceNameDialog(
-            title = "Rinomina area di lavoro",
+            title = stringResource(R.string.rename_workspace),
             initialValue = stat.displayName,
             existing = existingWorkspaces.filter { it.id != stat.id },
             isRename = true,
@@ -332,9 +589,9 @@ fun SettingsScreen(
     deleteTarget?.takeIf { it.documentCount == 0 }?.let { stat ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
-            title = { Text("Eliminare \"${stat.displayName}\"?") },
+            title = { Text(stringResource(R.string.delete_workspace_title, stat.displayName)) },
             text = {
-                Text("L'area di lavoro è vuota. Eliminandola verrà rimossa anche la relativa cartella su disco.")
+                Text(stringResource(R.string.delete_empty_workspace_message))
             },
             confirmButton = {
                 TextButton(
@@ -345,10 +602,10 @@ fun SettingsScreen(
                     colors = ButtonDefaults.textButtonColors(
                         contentColor = MaterialTheme.colorScheme.error
                     )
-                ) { Text("Elimina") }
+                ) { Text(stringResource(R.string.delete)) }
             },
             dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) { Text("Annulla") }
+                TextButton(onClick = { deleteTarget = null }) { Text(stringResource(R.string.cancel)) }
             }
         )
     }
@@ -357,17 +614,17 @@ fun SettingsScreen(
     deleteTarget?.takeIf { it.documentCount > 0 }?.let { stat ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
-            title = { Text("L'area \"${stat.displayName}\" non è vuota") },
+            title = { Text(stringResource(R.string.workspace_not_empty_title, stat.displayName)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Contiene ${stat.documentCount} documenti. Cosa vuoi fare prima di eliminarla?")
+                    Text(stringResource(R.string.workspace_not_empty_message, stat.documentCount))
                     Spacer(Modifier.height(4.dp))
                     TextButton(
                         onClick = {
                             deleteTarget = null
                             viewModel.deleteWorkspace(stat.id, moveToGenerale = true)
                         }
-                    ) { Text("Sposta tutto in Generale") }
+                    ) { Text(stringResource(R.string.move_all_to_general)) }
                     TextButton(
                         onClick = {
                             // Seconda conferma obbligatoria prima di eliminare i documenti.
@@ -377,8 +634,8 @@ fun SettingsScreen(
                         colors = ButtonDefaults.textButtonColors(
                             contentColor = MaterialTheme.colorScheme.error
                         )
-                    ) { Text("Elimina tutti i documenti") }
-                    TextButton(onClick = { deleteTarget = null }) { Text("Annulla") }
+                    ) { Text(stringResource(R.string.delete_all_documents)) }
+                    TextButton(onClick = { deleteTarget = null }) { Text(stringResource(R.string.cancel)) }
                 }
             },
             confirmButton = {},
@@ -390,11 +647,10 @@ fun SettingsScreen(
     confirmDeleteAllTarget?.let { stat ->
         AlertDialog(
             onDismissRequest = { confirmDeleteAllTarget = null },
-            title = { Text("Conferma eliminazione definitiva") },
+            title = { Text(stringResource(R.string.confirm_final_deletion)) },
             text = {
                 Text(
-                    "Stai per eliminare definitivamente l'area \"${stat.displayName}\" e tutti i " +
-                        "${stat.documentCount} documenti al suo interno. L'operazione non può essere annullata."
+stringResource(R.string.confirm_final_deletion_message, stat.displayName, stat.documentCount)
                 )
             },
             confirmButton = {
@@ -406,10 +662,10 @@ fun SettingsScreen(
                     colors = ButtonDefaults.textButtonColors(
                         contentColor = MaterialTheme.colorScheme.error
                     )
-                ) { Text("Elimina tutto") }
+                ) { Text(stringResource(R.string.delete_all)) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmDeleteAllTarget = null }) { Text("Annulla") }
+                TextButton(onClick = { confirmDeleteAllTarget = null }) { Text(stringResource(R.string.cancel)) }
             }
         )
     }
