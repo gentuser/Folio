@@ -1,0 +1,1 @@
+Initial release with document scanning, transparent signatures, multi-page PDF export, and editing tools.

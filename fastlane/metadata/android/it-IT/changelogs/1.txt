@@ -1,0 +1,1 @@
+Prima release con scansione documenti, firme trasparenti, esportazione PDF multipagina e strumenti di modifica.

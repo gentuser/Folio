@@ -24,7 +24,14 @@ android {
         release {
             optimization {
                 enable = true
-                packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
+                // kotlin.** escluso: con AGP 9.5.3 / R8 full mode R8
+                // ripacchetta una classe package-private dello stdlib
+                // (CollectionsKt__MutableCollectionsJVMKt -> root `du`)
+                // rompendo l'accesso alla superclasse package-private
+                // (IllegalAccessError all'avvio, FolioApplication:28).
+                // Lo stdlib resta intatto finche' non e' verificato
+                // diversamente; androidx.** e kotlinx.** restano in scope.
+                packageScope = setOf("androidx.**", "kotlinx.**")
             }
         }
     }

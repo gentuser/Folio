@@ -4,9 +4,18 @@
 # For more details, see
 #   https://d.android.com/r/tools/r8/keep-rules
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Tesseract4Android (AAR JitPack, 4.8.0): l'AAR NON fornisce consumer
+# rules (niente proguard.txt). Le classi JNI devono mantenere nome
+# completo e metodi nativi: TessBaseAPI.<clinit> fa loadLibrary()
+# (jpeg, pngx, leptonica, tesseract) e il C++ risolve i metodi per
+# nome; rinominarli produrrebbe UnsatisfiedLinkError/NoClassDefFoundError.
+# Senza questa regola la protezione dipende solo da
+# packageScope in buildTypes.release.optimization.
+-keep class com.googlecode.tesseract.android.** { *; }
+-keep class com.googlecode.leptonica.android.** { *; }
+-keep class cz.adaptech.tesseract4android.** { *; }
+
+# ZXing Core: pura Java, usata solo con chiamate dirette da
+# BarcodeManager, ma tenuta intatta (enum, hint e reader con nomi
+# simbolici stabili) perche' non dipende da consumer rules.
+-keep class com.google.zxing.** { *; }

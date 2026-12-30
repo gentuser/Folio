@@ -123,9 +123,15 @@ object OcrManager {
             Log.i(TAG, "Modello '$requested' assente: fallback a '$language'")
         }
         val api = ensureInitialized(context, language) ?: return OcrResult(emptyList())
-        api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO)
-        api.setImage(bitmap)
-        return extractLines(api, bitmap.width, bitmap.height)
+        // Chiamate native non guardate prima d'ora: un errore qui
+        // (es. UnsatisfiedLinkError se libtesseract non carica)
+        // diventava eccezione verso la UI, contro il contratto
+        // dichiarato in testa a questa classe.
+        return runCatching {
+            api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO)
+            api.setImage(bitmap)
+            extractLines(api, bitmap.width, bitmap.height)
+        }.getOrDefault(OcrResult(emptyList()))
     }
 
     /** Istanza pronta per [language], oppure null (con log) se
