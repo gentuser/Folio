@@ -1,0 +1,10 @@
+Folio is an open-source, ad-free Android document scanner, PDF editor, and digital signature manager built with Kotlin and Jetpack Compose.
+
+Key features:
+• Multi-page document scanning and flexible import (gallery, PDF, or folder)
+• Persistent digital signature with real alpha transparency on Original, Grayscale, and B&W filters
+• Precise signature placement using 1-finger drag and 2-finger pinch/rotate gestures
+• Permanent flattening into images and multi-page PDFs with unlimited re-signing sessions
+• Page cropping, image enhancement filters, and custom text overlays
+• Built-in multi-language support (English, Italian, French, Spanish, Portuguese, German)
+• Privacy-friendly: completely offline, no ads, no tracking

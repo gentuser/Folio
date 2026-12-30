@@ -1,0 +1,10 @@
+Folio è un'app Android open-source e senza pubblicità per la scansione, la modifica e la firma digitale di documenti, sviluppata in Kotlin e Jetpack Compose.
+
+Funzionalità principali:
+• Scansione di documenti multipagina e importazione da galleria, PDF o cartella
+• Firma digitale salvata con trasparenza reale (canale alpha) sui filtri Originale, Grigio e B/N
+• Posizionamento preciso della firma con trascinamento a 1 dito e rotazione/zoom a 2 dita
+• Fusione definitiva (flatten) su immagini e PDF multipagina, con sessioni di firma illimitate
+• Ritaglio pagine, filtri di miglioramento e aggiunta di blocchi di testo
+• Supporto multilingua (Italiano, Inglese, Francese, Spagnolo, Portoghese, Tedesco)
+• Rispetto della privacy: funziona offline, nessuna pubblicità e nessun tracciamento
