@@ -70,7 +70,7 @@ import io.github.gentuser.folio.domain.BarcodeManager
 import kotlinx.coroutines.launch
 
 /**
- * Scanner QR / barcode: inquadramento continuo con CameraX + ML Kit
+ * Scanner QR / barcode: inquadramento continuo con CameraX + ZXing
  * (on-device). Al primo rilevamento mostra il valore con azioni
  * Apri / Copia; alternativa: rilevare da un'immagine della Galleria.
  */
@@ -123,9 +123,10 @@ fun BarcodeScanScreen(onBack: () -> Unit) {
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .build()
         // Executor dedicato a singolo thread + rilevamento bloccante:
-        // l'ImageProxy va chiuso SOLO dopo che ML Kit ha finito di
-        // leggere l'Image. Chiuderlo subito dopo un launch asincrono
-        // causava IllegalStateException: Image is already closed.
+        // l'ImageProxy va chiuso SOLO dopo che ZXing ha finito di
+        // leggere l'Image (decodifica sincrona sulla Y-plane).
+        // Chiuderlo subito dopo un launch asincrono causava
+        // IllegalStateException: Image is already closed.
         val analyzerExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
         analysis.setAnalyzer(analyzerExecutor) { imageProxy ->
             try {

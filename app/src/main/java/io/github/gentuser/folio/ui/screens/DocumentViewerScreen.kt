@@ -104,6 +104,7 @@ import io.github.gentuser.folio.data.model.SignatureOverlay
 import io.github.gentuser.folio.data.model.TextOverlay
 import io.github.gentuser.folio.data.repository.DocumentRepository
 import io.github.gentuser.folio.domain.ImageProcessor
+import io.github.gentuser.folio.ui.components.UnsavedChangesDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -128,27 +129,57 @@ fun DocumentViewerScreen(
     // e dal tasto Indietro (esportazione/salvataggio inclusi).
     onFinished: () -> Unit = {}
 ) {
-    // Indietro va sempre direttamente alla Home, senza ricadere in
-    // schermate di scatto/ritaglio gia' completate.
-    BackHandler { onFinished() }
     val uiState by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
-    // Overlay non ancora fusi, per pagina (in memoria, mai persistiti
-    // finche' "Finito" non fonde tutto sulla bitmap salvata). Sessione
-    // sempre fresca a ogni apertura: nessuna traccia di sessioni di
-    // firma precedenti (il flatten e' permanente nella bitmap, ma la
-    // possibilita' di firmare di nuovo non ha limiti).
-    var overlays by remember(documentId) { mutableStateOf<Map<Int, PageOverlaysState>>(emptyMap()) }
+    // Overlay non ancora fusi, per pagina: stato nel ViewModel (sopravvive
+    // a "Modifica pagina" e ritorno; in `remember` verrebbe azzerato).
+    // Mai persistiti finche' "Finito" non fonde tutto sulla bitmap
+    // salvata. Sessione sempre fresca a ogni apertura: nessuna traccia
+    // di sessioni di firma precedenti (il flatten e' permanente nella
+    // bitmap, ma la possibilita' di firmare di nuovo non ha limiti).
+    val overlays by viewModel.overlays.collectAsState()
     var signatureBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
+    // Al ritorno da "Modifica pagina" lo schermo lascia la composizione
+    // e `signatureBitmap` (remember) si azzererebbe, nascondendo firme
+    // ancora presenti negli overlay del ViewModel: ricaricala da disco
+    // se ce n'e' una da mostrare.
+    val hasSignatureOverlay = overlays.values.any { it.signature != null }
+    LaunchedEffect(hasSignatureOverlay) {
+        if (hasSignatureOverlay && signatureBitmap == null && repository.hasSignature()) {
+            signatureBitmap = withContext(Dispatchers.IO) {
+                ImageProcessor.decodeSampledBitmapFromFile(repository.signatureFile(), 800)
+            }
+        }
+    }
     var showTextDialog by remember { mutableStateOf(false) }
     var textDraft by remember { mutableStateOf("") }
     var textColorDraft by remember { mutableStateOf(android.graphics.Color.BLACK) }
     var isFinishing by remember { mutableStateOf(false) }
     var showGestureHint by remember { mutableStateOf(false) }
+    var showUnsavedDialog by remember { mutableStateOf(false) }
+    var discardAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    /** Indietro (sistema o freccia): con firme/testi non ancora fusi
+     *  chiede conferma; "Salva" fonde e va alla destinazione, "Scarta"
+     *  azzera gli overlay e va alla destinazione senza salvare. */
+    fun requestExit(discard: () -> Unit) {
+        if (isFinishing) return
+        if (overlays.values.any { it.hasContent }) {
+            discardAction = discard
+            showUnsavedDialog = true
+        } else {
+            discard()
+        }
+    }
+
+    // Indietro va sempre direttamente alla Home, senza ricadere in
+    // schermate di scatto/ritaglio gia' completate.
+    BackHandler(enabled = !isFinishing) { requestExit { onFinished() } }
 
     // Pop-up gesture mostrato una sola volta, alla prima firma.
     fun maybeShowGestureHint() {
@@ -183,7 +214,7 @@ fun DocumentViewerScreen(
     }
 
     fun updateOverlay(pageIndex: Int, transform: PageOverlaysState.() -> PageOverlaysState) {
-        overlays = overlays + (pageIndex to (overlays[pageIndex] ?: PageOverlaysState()).transform())
+        viewModel.updateOverlay(pageIndex, transform)
     }
 
     fun finish() {
@@ -196,7 +227,7 @@ fun DocumentViewerScreen(
                 // errore si resta qui con Snackbar e overlay intatti.
                 val ok = viewModel.applyPageOverlays(overlays)
                 if (ok) {
-                    overlays = emptyMap()
+                    viewModel.clearOverlays()
                     onFinished()
                 } else {
                     isFinishing = false
@@ -231,7 +262,7 @@ fun DocumentViewerScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = { requestExit { onBack() } }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
                     }
                 },
@@ -514,6 +545,23 @@ fun DocumentViewerScreen(
                         .putBoolean(FolioApplication.PREF_SIGNATURE_GESTURE_HINT, true)
                         .apply()
                 }) { Text(stringResource(R.string.got_it)) }
+            }
+        )
+    }
+
+    if (showUnsavedDialog) {
+        // Tre azioni: "Annulla uscita" resta nella lettura, "Scarta"
+        // azzera gli overlay ed esce, "Salva" fonde (finish) ed esce.
+        UnsavedChangesDialog(
+            onDismiss = { showUnsavedDialog = false },
+            onSave = {
+                showUnsavedDialog = false
+                finish()
+            },
+            onDiscard = {
+                showUnsavedDialog = false
+                viewModel.clearOverlays()
+                discardAction?.invoke()
             }
         )
     }

@@ -8,10 +8,10 @@ import android.graphics.Typeface
 import kotlin.math.min
 
 /**
- * Filigrana rapida: scritta diagonale semitrasparente fusa nella bitmap
- * finale al salvataggio (stesso punto di `flattenOverlays`: mai in
- * anteprima, mai come overlay modificabile). Disegnata su una copia
- * mutabile; la bitmap sorgente non viene alterata.
+ * Filigrana rapida: scritta diagonale semitrasparente. Viene esposta
+ * anche in anteprima nell'editor di ritaglio (su copia) e fusa
+ * definitivamente nella bitmap finale al salvataggio. Disegnata su
+ * una copia mutabile; la bitmap sorgente non viene alterata.
  */
 object WatermarkRenderer {
 

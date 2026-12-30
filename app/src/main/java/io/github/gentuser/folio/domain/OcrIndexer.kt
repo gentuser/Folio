@@ -4,7 +4,7 @@ import io.github.gentuser.folio.data.repository.DocumentRepository
 
 /**
  * Indicizzazione OCR per la ricerca nella Home: estrae il testo dalle
- * pagine processate (`.jpg`) di un documento con ML Kit on-device e lo
+ * pagine processate (`.jpg`) di un documento con Tesseract on-device e lo
  * persiste in [DocumentEntity.ocrText]. Mai bloccante per la UI: i
  * chiamanti la lanciano in background; un fallimento lascia il
  * documento marcato come tentato (ocrIndexed) per non riprovare a

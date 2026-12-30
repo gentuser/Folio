@@ -2,6 +2,7 @@
 
 package io.github.gentuser.folio.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -77,6 +78,7 @@ import io.github.gentuser.folio.R
 import io.github.gentuser.folio.data.local.PageEntity
 import io.github.gentuser.folio.data.model.PdfQuality
 import io.github.gentuser.folio.ui.components.DocumentThumbnail
+import io.github.gentuser.folio.ui.components.UnsavedChangesDialog
 import io.github.gentuser.folio.ui.components.formatDate
 import io.github.gentuser.folio.ui.components.labelRes
 import io.github.gentuser.folio.ui.components.pluralStringResource
@@ -104,6 +106,29 @@ fun DocumentDetailScreen(
     var pageToDelete by remember { mutableStateOf<PageEntity?>(null) }
     var showPasswordDialog by remember { mutableStateOf(false) }
     var passwordDraft by remember { mutableStateOf("") }
+    var showUnsavedDialog by remember { mutableStateOf(false) }
+    var pendingDiscardExit by remember { mutableStateOf(false) }
+
+    /** Indietro (sistema o freccia): con rotazioni/aggregazioni non
+     *  ancora confermate ("Fatto") chiede conferma; "Salva" conferma,
+     *  "Scarta" annulla l'ultima modifica e poi esce. */
+    fun requestExit() {
+        if (viewModel.canUndo.value) {
+            showUnsavedDialog = true
+        } else {
+            onBack()
+        }
+    }
+
+    BackHandler { requestExit() }
+
+    // Dopo uno scarto riuscito (canUndo torna false) completa l'uscita.
+    LaunchedEffect(canUndo) {
+        if (pendingDiscardExit && !canUndo) {
+            pendingDiscardExit = false
+            onBack()
+        }
+    }
 
     // Stato del drag & drop sulla griglia: rettangoli delle card in root
     // (per calcolare la destinazione dal puntatore) e offset corrente.
@@ -142,7 +167,7 @@ fun DocumentDetailScreen(
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = { requestExit() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
                     }
                 },
@@ -448,6 +473,24 @@ fun DocumentDetailScreen(
                 }) { Text(stringResource(R.string.export_pdf)) }
             },
             dismissButton = { TextButton(onClick = { showPasswordDialog = false }) { Text(stringResource(R.string.cancel)) } }
+        )
+    }
+
+    if (showUnsavedDialog) {
+        // Tre azioni: "Annulla uscita" resta nel dettaglio, "Scarta"
+        // annulla l'ultima modifica ed esce, "Salva" conferma ed esce.
+        UnsavedChangesDialog(
+            onDismiss = { showUnsavedDialog = false },
+            onSave = {
+                showUnsavedDialog = false
+                viewModel.commitChanges()
+                onBack()
+            },
+            onDiscard = {
+                showUnsavedDialog = false
+                pendingDiscardExit = true
+                viewModel.undoLastChange()
+            }
         )
     }
 

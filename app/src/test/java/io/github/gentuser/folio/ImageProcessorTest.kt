@@ -207,6 +207,28 @@ class ImageProcessorTest {
     }
 
     @Test
+    fun `ordered keeps TL TR BR BL for a strongly skewed quad`() {
+        // Caso reale del crash setPolyToPoly: TL trascinato a x=0.72,
+        // il metodo somma/differenza sceglieva BL come "TL" (duplicato).
+        val skewed = listOf(
+            ScanCorner(0.72f, 0.33f), ScanCorner(0.85f, 0.12f),
+            ScanCorner(0.85f, 0.88f), ScanCorner(0.06f, 0.88f)
+        )
+        assertEquals(skewed, ScanCorner.ordered(skewed.shuffled(kotlin.random.Random(42))))
+        // Nessun vertice duplicato, nessuno perso.
+        assertEquals(4, ScanCorner.ordered(skewed).toSet().size)
+    }
+
+    @Test
+    fun `ordered keeps TL TR BR BL for a thin vertical quad`() {
+        val thin = listOf(
+            ScanCorner(0.45f, 0.2f), ScanCorner(0.55f, 0.3f),
+            ScanCorner(0.5f, 0.8f), ScanCorner(0.42f, 0.7f)
+        )
+        assertEquals(thin, ScanCorner.ordered(listOf(thin[2], thin[0], thin[3], thin[1])))
+    }
+
+    @Test
     fun `adaptiveThreshold dark pixels on bright background become black`() {
         // 5x5: sfondo bianco (255), centro nero (0).
         val gray = IntArray(25) { 255 }
@@ -393,18 +415,131 @@ class ImageProcessorTest {
     }
 
     @Test
-    fun `moveCorner moves only the chosen vertex`() {
+    fun `moveCorner TL moves left and top edges, keeping right and bottom`() {
         val moved = ImageProcessor.moveCorner(rect(), 0, ScanCorner(0.3f, 0.4f))
         assertEquals(ScanCorner(0.3f, 0.4f), moved[0])
+        assertEquals(ScanCorner(0.8f, 0.4f), moved[1])
+        assertEquals(ScanCorner(0.8f, 0.8f), moved[2])
+        assertEquals(ScanCorner(0.3f, 0.8f), moved[3])
+    }
+
+    @Test
+    fun `moveCorner BR moves right and bottom edges, keeping left and top`() {
+        val moved = ImageProcessor.moveCorner(rect(), 2, ScanCorner(0.7f, 0.6f))
+        assertEquals(ScanCorner(0.2f, 0.2f), moved[0])
+        assertEquals(ScanCorner(0.7f, 0.2f), moved[1])
+        assertEquals(ScanCorner(0.7f, 0.6f), moved[2])
+        assertEquals(ScanCorner(0.2f, 0.6f), moved[3])
+    }
+
+    @Test
+    fun `moveCorner clamps to unit bounds`() {
+        val moved = ImageProcessor.moveCorner(rect(), 1, ScanCorner(1.5f, -0.2f))
+        assertEquals(ScanCorner(1f, 0f), moved[1])
+        assertEquals(ScanCorner(0.2f, 0f), moved[0])
+        assertEquals(ScanCorner(1f, 0.8f), moved[2])
+        assertEquals(0f, moved[0].y, 0.001f)
+    }
+
+    @Test
+    fun `moveCorner keeps 15 percent separation from opposite side`() {
+        val moved = ImageProcessor.moveCorner(rect(), 0, ScanCorner(0.79f, 0.79f))
+        // 0.8 - 0.15 = 0.65 per entrambi i lati adiacenti.
+        assertEquals(0.65f, moved[0].x, 0.001f)
+        assertEquals(0.65f, moved[0].y, 0.001f)
+        assertEquals(0.65f, moved[3].x, 0.001f)
+        assertEquals(0.65f, moved[1].y, 0.001f)
+    }
+
+    @Test
+    fun `moveCorner on a skewed quad snaps it to the bounding rectangle`() {
+        val skewed = listOf(
+            ScanCorner(0.25f, 0.2f), ScanCorner(0.75f, 0.25f),
+            ScanCorner(0.8f, 0.75f), ScanCorner(0.2f, 0.7f)
+        )
+        val moved = ImageProcessor.moveCorner(skewed, 0, ScanCorner(0.3f, 0.3f))
+        // Rettangolo circoscrivente (0.2..0.8 x 0.2..0.75), TL spostato a (0.3, 0.3).
+        assertEquals(ScanCorner(0.3f, 0.3f), moved[0])
+        assertEquals(ScanCorner(0.8f, 0.3f), moved[1])
+        assertEquals(ScanCorner(0.8f, 0.75f), moved[2])
+        assertEquals(ScanCorner(0.3f, 0.75f), moved[3])
+    }
+
+    @Test
+    fun `moveCornerFree moves only the chosen vertex, skewing the quad`() {
+        val moved = ImageProcessor.moveCornerFree(rect(), 0, ScanCorner(0.3f, 0.35f))
+        assertEquals(ScanCorner(0.3f, 0.35f), moved[0])
         assertEquals(ScanCorner(0.8f, 0.2f), moved[1])
         assertEquals(ScanCorner(0.8f, 0.8f), moved[2])
         assertEquals(ScanCorner(0.2f, 0.8f), moved[3])
     }
 
     @Test
-    fun `moveCorner clamps to unit bounds`() {
-        val moved = ImageProcessor.moveCorner(rect(), 1, ScanCorner(1.5f, -0.2f))
-        assertEquals(1f, moved[1].x, 0.001f)
-        assertEquals(0f, moved[1].y, 0.001f)
+    fun `moveCornerFree clamps to unit bounds and keeps opposite separation`() {
+        val moved = ImageProcessor.moveCornerFree(rect(), 1, ScanCorner(1.5f, -0.2f))
+        assertEquals(ScanCorner(1f, 0f), moved[1])
+        // Non attraversa il lato sinistro: 0.2 + 0.15 = 0.35.
+        val blocked = ImageProcessor.moveCornerFree(rect(), 1, ScanCorner(0.1f, 0.2f))
+        assertEquals(0.35f, blocked[1].x, 0.001f)
+        assertEquals(0.2f, blocked[1].y, 0.001f)
+    }
+
+    @Test
+    fun `moveCornerFree rejects a concave quad, keeping the previous corners`() {
+        // BR trascinato "dentro": il quad diventerebbe concavo e
+        // setPolyToPoly fallirebbe al salvataggio.
+        val concave = listOf(
+            ScanCorner(0.2f, 0.2f), ScanCorner(0.8f, 0.2f),
+            ScanCorner(0.5f, 0.35f), ScanCorner(0.2f, 0.8f)
+        )
+        assertEquals(false, ImageProcessor.isStrictlyConvex(concave))
+        assertEquals(rect(), ImageProcessor.moveCornerFree(rect(), 2, ScanCorner(0.5f, 0.35f)))
+    }
+
+    @Test
+    fun `isStrictlyConvex accepts rectangles and skewed convex quads`() {
+        assertEquals(true, ImageProcessor.isStrictlyConvex(rect()))
+        assertEquals(
+            true,
+            ImageProcessor.isStrictlyConvex(
+                listOf(
+                    ScanCorner(0.25f, 0.2f), ScanCorner(0.75f, 0.25f),
+                    ScanCorner(0.8f, 0.75f), ScanCorner(0.2f, 0.7f)
+                )
+            )
+        )
+    }
+
+    @Test
+    fun `isStrictlyConvex rejects collinear (degenerate) quads`() {
+        assertEquals(
+            false,
+            ImageProcessor.isStrictlyConvex(
+                listOf(
+                    ScanCorner(0.2f, 0.2f), ScanCorner(0.5f, 0.2f),
+                    ScanCorner(0.8f, 0.2f), ScanCorner(0.2f, 0.8f)
+                )
+            )
+        )
+    }
+
+    @Test
+    fun `toBoundingRect straightens a skewed quad`() {
+        val skewed = listOf(
+            ScanCorner(0.25f, 0.2f), ScanCorner(0.75f, 0.25f),
+            ScanCorner(0.8f, 0.75f), ScanCorner(0.2f, 0.7f)
+        )
+        assertEquals(
+            listOf(
+                ScanCorner(0.2f, 0.2f), ScanCorner(0.8f, 0.2f),
+                ScanCorner(0.8f, 0.75f), ScanCorner(0.2f, 0.75f)
+            ),
+            ImageProcessor.toBoundingRect(skewed)
+        )
+    }
+
+    @Test
+    fun `toBoundingRect leaves a rectangle unchanged`() {
+        assertEquals(rect(), ImageProcessor.toBoundingRect(rect()))
     }
 }

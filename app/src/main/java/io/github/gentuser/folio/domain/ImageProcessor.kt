@@ -20,6 +20,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.PI
 import kotlin.math.acos
 import kotlin.math.sqrt
 
@@ -95,13 +96,24 @@ object ImageProcessor {
     // Trasformazione prospettica
     // ------------------------------------------------------------------
 
-    /** Ordina 4 punti assoluti in tl, tr, br, bl (metodo somma/differenza). */
+    /**
+     * Ordina 4 punti assoluti in tl, tr, br, bl: angolo attorno al
+     * centroide (come [ScanCorner.ordered]), poi rotazione al vertice
+     * piu' allineato alla diagonale alto-sinistra (-135 deg). Il
+     * metodo somma/differenza falliva sui quad inclinati (vertice
+     * duplicato, angolo perso).
+     */
     fun orderCorners(points: Array<PointF>): Array<PointF> {
-        val tl = points.minBy { it.x + it.y }
-        val br = points.maxBy { it.x + it.y }
-        val tr = points.maxBy { it.x - it.y }
-        val bl = points.minBy { it.x - it.y }
-        return arrayOf(tl, tr, br, bl)
+        require(points.size == 4) { "Occorrono esattamente 4 vertici" }
+        val cx = points.sumOf { it.x.toDouble() } / 4.0
+        val cy = points.sumOf { it.y.toDouble() } / 4.0
+        val byAngle = points.sortedBy { atan2(it.y.toDouble() - cy, it.x.toDouble() - cx) }
+        val start = byAngle.indices.minByOrNull { idx ->
+            var d = abs(atan2(byAngle[idx].y.toDouble() - cy, byAngle[idx].x.toDouble() - cx) + 3 * PI / 4.0)
+            if (d > PI) d = 2 * PI - d
+            d
+        } ?: 0
+        return (byAngle.drop(start) + byAngle.take(start)).toTypedArray()
     }
 
     /**
@@ -143,12 +155,12 @@ object ImageProcessor {
      * Dimensioni di output che preservano l'aspetto del quad di ritaglio
      * (AUTO / LIBERO), lato lungo entro [FULL_RES_MAX_DIMENSION].
      */
-    fun autoPixelSize(quadAspect: Float): Pair<Int, Int> {
+    fun autoPixelSize(quadAspect: Float, maxDimension: Int = FULL_RES_MAX_DIMENSION): Pair<Int, Int> {
         val aspect = if (quadAspect > 0f) quadAspect else 1f
         return if (aspect >= 1f) {
-            FULL_RES_MAX_DIMENSION to (FULL_RES_MAX_DIMENSION / aspect).roundToInt().coerceAtLeast(1)
+            maxDimension to (maxDimension / aspect).roundToInt().coerceAtLeast(1)
         } else {
-            (FULL_RES_MAX_DIMENSION * aspect).roundToInt().coerceAtLeast(1) to FULL_RES_MAX_DIMENSION
+            (maxDimension * aspect).roundToInt().coerceAtLeast(1) to maxDimension
         }
     }
 
@@ -164,34 +176,82 @@ object ImageProcessor {
     fun warpToFormat(
         bitmap: Bitmap,
         corners: List<ScanCorner>,
-        format: PageFormat
+        format: PageFormat,
+        maxDimension: Int = FULL_RES_MAX_DIMENSION
     ): Pair<Bitmap, DocumentOrientation> {
-        val ordered = ScanCorner.ordered(corners)
+        // setPolyToPoly richiede un quadrilatero sorgente strettamente
+        // convesso: un quad concavo (angolo trascinato "dentro") farebbe
+        // fallire il salvataggio. Difesa in profondita': sanare nel
+        // rettangolo circoscrivente invece di perdere la pagina.
+        val safeCorners = if (isStrictlyConvex(corners)) corners else toBoundingRect(corners)
+        val ordered = ScanCorner.ordered(safeCorners)
         val points = ordered.map { it.toPointF(bitmap.width, bitmap.height) }.toTypedArray()
         val quadWidthPx = (points.maxOf { it.x } - points.minOf { it.x }).coerceAtLeast(1f)
         val quadHeightPx = (points.maxOf { it.y } - points.minOf { it.y }).coerceAtLeast(1f)
         val orientation = detectDocumentOrientation(quadWidthPx.roundToInt(), quadHeightPx.roundToInt())
-        val (outW, outH) = autoPixelSize(quadWidthPx / quadHeightPx)
+        val (outW, outH) = autoPixelSize(quadWidthPx / quadHeightPx, maxDimension)
         return applyPerspectiveTransform(bitmap, points, outW, outH) to orientation
+    }
+
+    /**
+     * True se il quad in ordine TL, TR, BR, BL e' strettamente
+     * convesso: tutti i prodotti vettoriali tra lati consecutivi
+     * hanno lo stesso segno e non sono degeneri (collineari).
+     * E' la condizione che `Matrix.setPolyToPoly` richiede.
+     */
+    fun isStrictlyConvex(corners: List<ScanCorner>): Boolean {
+        if (corners.size != 4) return false
+        var sign = 0
+        for (i in corners.indices) {
+            val a = corners[i]
+            val b = corners[(i + 1) % 4]
+            val c = corners[(i + 2) % 4]
+            val cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x)
+            if (kotlin.math.abs(cross) < 1e-6f) return false
+            val thisSign = if (cross > 0f) 1 else -1
+            if (sign == 0) sign = thisSign else if (thisSign != sign) return false
+        }
+        return true
     }
 
     // ------------------------------------------------------------------
     // Drag rigido degli angoli / lati (puri, testabili su JVM)
     // Vertici in ordine TL(0), TR(1), BR(2), BL(3). Lati: 0 Top, 1 Right,
-    // 2 Bottom, 3 Left. Gli altri vertici non toccati restano identici.
+    // 2 Bottom, 3 Left. In modalita' Ritaglio un angolo sposta i due lati
+    // adiacenti (rettangolo assiale) e un lato sposta solo i suoi vertici;
+    // in modalita' Prospettiva solo i 4 angoli sono liberi ([moveCornerFree]).
     // ------------------------------------------------------------------
 
-    /** Distanza minima tra lati opposti, in coordinate normalizzate. */
-    const val MIN_OPPOSITE_SIDE_SEPARATION = 0.15f
-
-    private val edgeEndpoints = listOf(0 to 1, 1 to 2, 3 to 2, 0 to 3)
+    /** Rettangolo assiale circoscrivente del quad (min/max per asse):
+     *  usato quando si torna da Prospettiva a Ritaglio e per sanare
+     *  rilevamenti inclinati in modalita' rettangolare. */
+    fun toBoundingRect(corners: List<ScanCorner>): List<ScanCorner> {
+        require(corners.size == 4) { "Occorrono esattamente 4 vertici" }
+        val left = minOf(corners[0].x, corners[3].x)
+        val right = maxOf(corners[1].x, corners[2].x)
+        val top = minOf(corners[0].y, corners[1].y)
+        val bottom = maxOf(corners[2].y, corners[3].y)
+        return listOf(
+            ScanCorner(left, top),
+            ScanCorner(right, top),
+            ScanCorner(right, bottom),
+            ScanCorner(left, bottom)
+        )
+    }
 
     /**
-     * Sposta solo il vertice [index] verso [candidate]; gli altri 3 restano
-     * fissi. Clampa in [0,1] e mantiene [MIN_OPPOSITE_SIDE_SEPARATION] tra
-     * i lati opposti (il vertice non attraversa il lato opposto).
+     * Modalita' Prospettiva: sposta SOLO il vertice [index] verso
+     * [candidate] (gli altri 3 restano fissi), per appoggiare il
+     * poligono sui bordi del foglio anche se la fotocamera non era
+     * parallela al piano. Clampa in [0,1], mantiene
+     * [MIN_OPPOSITE_SIDE_SEPARATION] tra i lati opposti e, soprattutto,
+     * rifiuta (restituendo i vertici invariati) ogni posizione che
+     * renderebbe il quad non strettamente convesso: `setPolyToPoly`
+     * fallirebbe al salvataggio. L'angolo resta quindi all'ultima
+     * posizione valida finche' il dito non torna in un'area valida.
+     * Il warp prospettico avviene al salvataggio ([warpToFormat]).
      */
-    fun moveCorner(corners: List<ScanCorner>, index: Int, candidate: ScanCorner): List<ScanCorner> {
+    fun moveCornerFree(corners: List<ScanCorner>, index: Int, candidate: ScanCorner): List<ScanCorner> {
         require(corners.size == 4) { "Occorrono esattamente 4 vertici" }
         require(index in 0..3) { "Indice vertice non valido: $index" }
         val updated = corners.toMutableList()
@@ -206,7 +266,59 @@ object ImageProcessor {
             2, 3 -> y = max(y, maxOf(corners[0].y, corners[1].y) + MIN_OPPOSITE_SIDE_SEPARATION)
         }
         updated[index] = ScanCorner(x.coerceIn(0f, 1f), y.coerceIn(0f, 1f))
-        return updated
+        return if (isStrictlyConvex(updated)) updated else corners
+    }
+
+    /** Distanza minima tra lati opposti, in coordinate normalizzate. */
+    const val MIN_OPPOSITE_SIDE_SEPARATION = 0.15f
+
+    private val edgeEndpoints = listOf(0 to 1, 1 to 2, 3 to 2, 0 to 3)
+
+    /**
+     * Trascina l'angolo [index] verso [candidate] mantenendo un
+     * rettangolo assiale: l'angolo sposta ENTRAMBI i lati adiacenti
+     * (TL -> lato sinistro e superiore, TR -> destro e superiore,
+     * BR -> destro e inferiore, BL -> sinistro e inferiore), quindi
+     * gli altri due angoli si muovono di conseguenza e i lati opposti
+     * restano paralleli e uguali. Nessuna prospettiva: il ritaglio e'
+     * sempre un rettangolo. Se il quad corrente e' inclinato (es. da
+     * "Rileva foglio"), viene convertito nel suo rettangolo
+     * circoscrivente (min/max) prima di applicare lo spostamento.
+     * [MIN_OPPOSITE_SIDE_SEPARATION] tra lati opposti e clamp in [0,1].
+     */
+    fun moveCorner(corners: List<ScanCorner>, index: Int, candidate: ScanCorner): List<ScanCorner> {
+        require(corners.size == 4) { "Occorrono esattamente 4 vertici" }
+        require(index in 0..3) { "Indice vertice non valido: $index" }
+        var left = minOf(corners[0].x, corners[3].x)
+        var right = maxOf(corners[1].x, corners[2].x)
+        var top = minOf(corners[0].y, corners[1].y)
+        var bottom = maxOf(corners[2].y, corners[3].y)
+        fun clampBound(value: Float, lo: Float, hi: Float, fallback: Float): Float =
+            if (hi < lo) fallback else value.coerceIn(lo, hi)
+        when (index) {
+            0 -> { // TL: sinistro + superiore
+                left = clampBound(candidate.x, 0f, right - MIN_OPPOSITE_SIDE_SEPARATION, left)
+                top = clampBound(candidate.y, 0f, bottom - MIN_OPPOSITE_SIDE_SEPARATION, top)
+            }
+            1 -> { // TR: destro + superiore
+                right = clampBound(candidate.x, left + MIN_OPPOSITE_SIDE_SEPARATION, 1f, right)
+                top = clampBound(candidate.y, 0f, bottom - MIN_OPPOSITE_SIDE_SEPARATION, top)
+            }
+            2 -> { // BR: destro + inferiore
+                right = clampBound(candidate.x, left + MIN_OPPOSITE_SIDE_SEPARATION, 1f, right)
+                bottom = clampBound(candidate.y, top + MIN_OPPOSITE_SIDE_SEPARATION, 1f, bottom)
+            }
+            3 -> { // BL: sinistro + inferiore
+                left = clampBound(candidate.x, 0f, right - MIN_OPPOSITE_SIDE_SEPARATION, left)
+                bottom = clampBound(candidate.y, top + MIN_OPPOSITE_SIDE_SEPARATION, 1f, bottom)
+            }
+        }
+        return listOf(
+            ScanCorner(left, top),
+            ScanCorner(right, top),
+            ScanCorner(right, bottom),
+            ScanCorner(left, bottom)
+        )
     }
 
     /**

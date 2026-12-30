@@ -1,5 +1,6 @@
 package io.github.gentuser.folio
 
+import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -12,6 +13,15 @@ import io.github.gentuser.folio.ui.theme.FolioTheme
 class MainActivity : ComponentActivity() {
 
     private lateinit var repository: DocumentRepository
+
+    /**
+     * Applica la lingua salvata in Impostazioni alle risorse
+     * dell'Activity: senza questo, stringResource in Compose resterebbe
+     * nella lingua di sistema anche dopo la scelta in Impostazioni.
+     */
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(FolioApplication.applySavedLocale(base))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

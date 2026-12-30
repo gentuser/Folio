@@ -19,6 +19,8 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // Solo per cz.adaptech.tesseract4android (AAR Tesseract FOSS).
+        maven { url = uri("https://jitpack.io") }
     }
 }
 

@@ -108,6 +108,9 @@
     <string name="guide_format_letter">Lettre</string>
     <string name="guide_format_free">Libre</string>
     <string name="crop_and_filters">Recadrage et filtres</string>
+    <string name="crop_mode_rect">Recadrage</string>
+    <string name="crop_mode_perspective">Perspective</string>
+    <string name="perspective_preview">Aperçu redressé</string>
     <string name="detect_sheet">Détecter la feuille</string>
     <string name="reset">Réinitialiser</string>
     <string name="apply_to_all_pages">Appliquer à toutes les pages</string>
@@ -164,9 +167,9 @@
     <string name="archive_and_workspaces">Archive et espaces de travail</string>
     <string name="base_path">Chemin de base sur l\'appareil :</string>
     <string name="storage_persistence_text">Les documents et PDF sont enregistrés dans filesDir (persistant après les mises à jour) ; cacheDir n\'est utilisée que pour les fichiers temporaires de session.</string>
-    <string name="import_camscanner">Importer depuis CamScanner</string>
-    <string name="import_camscanner_subtitle">Importer en masse les PDF et images du dossier d\'exportation</string>
-    <string name="import_hint">Sélectionnez le dossier CamScanner (par ex. Documents/CamScanner ou Téléchargements). Les PDF et images seront importés, en ignorant les doublons.</string>
+    <string name="import_from_folder">Importer depuis un dossier</string>
+    <string name="import_from_folder_subtitle">Importer en masse les PDF et images du dossier d\'exportation</string>
+    <string name="import_hint">Sélectionnez un dossier contenant des PDF et des images (par ex. Documents ou Téléchargements). Les PDF et images seront importés, en ignorant les doublons.</string>
     <string name="import_in_progress">Importation en cours</string>
     <string name="import_progress">Importation %1$d / %2$d...</string>
     <string name="scanning_folder">Analyse du dossier...</string>
@@ -335,4 +338,8 @@
     <string name="copy">Copier</string>
     <string name="qr_codes">Codes QR</string>
     <string name="edit_page">Modifier la page</string>
+    <string name="unsaved_changes_title">Enregistrer les modifications ?</string>
+    <string name="unsaved_changes_message">Vous avez des modifications non enregistrées. Enregistrer avant de quitter ?</string>
+    <string name="cancel_exit">Annuler la sortie</string>
+    <string name="discard_changes">Abandonner</string>
 </resources>

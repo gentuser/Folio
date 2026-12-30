@@ -108,6 +108,9 @@
     <string name="guide_format_letter">Brief</string>
     <string name="guide_format_free">Frei</string>
     <string name="crop_and_filters">Zuschneiden und Filter</string>
+    <string name="crop_mode_rect">Zuschneiden</string>
+    <string name="crop_mode_perspective">Perspektive</string>
+    <string name="perspective_preview">Geraderichte Vorschau</string>
     <string name="detect_sheet">Blatt erkennen</string>
     <string name="reset">Zurücksetzen</string>
     <string name="apply_to_all_pages">Auf alle Seiten anwenden</string>
@@ -164,9 +167,9 @@
     <string name="archive_and_workspaces">Archiv und Arbeitsbereiche</string>
     <string name="base_path">Basisverzeichnis auf dem Gerät:</string>
     <string name="storage_persistence_text">Dokumente und PDFs werden in filesDir gespeichert (dauerhaft über App-Updates); cacheDir wird nur für temporäre Sitzungsdateien verwendet.</string>
-    <string name="import_camscanner">Von CamScanner importieren</string>
-    <string name="import_camscanner_subtitle">PDFs und Bilder aus dem Exportordner gesammelt importieren</string>
-    <string name="import_hint">Wählen Sie den CamScanner-Ordner (z. B. Dokumente/CamScanner oder Downloads). PDFs und Bilder werden importiert, Duplikate übersprungen.</string>
+    <string name="import_from_folder">Aus einem Ordner importieren</string>
+    <string name="import_from_folder_subtitle">PDFs und Bilder aus dem Exportordner gesammelt importieren</string>
+    <string name="import_hint">Wählen Sie einen Ordner mit PDFs und Bildern (z. B. Dokumente oder Downloads). PDFs und Bilder werden importiert, Duplikate übersprungen.</string>
     <string name="import_in_progress">Import läuft</string>
     <string name="import_progress">Importiere %1$d / %2$d...</string>
     <string name="scanning_folder">Ordner wird durchsucht...</string>
@@ -335,4 +338,8 @@
     <string name="copy">Kopieren</string>
     <string name="qr_codes">QR-Codes</string>
     <string name="edit_page">Seite bearbeiten</string>
+    <string name="unsaved_changes_title">Änderungen speichern?</string>
+    <string name="unsaved_changes_message">Sie haben nicht gespeicherte Änderungen. Vor dem Verlassen speichern?</string>
+    <string name="cancel_exit">Ausstieg abbrechen</string>
+    <string name="discard_changes">Verwerfen</string>
 </resources>

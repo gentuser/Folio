@@ -65,6 +65,31 @@ class DocumentDetailViewModel(
     val canUndo: StateFlow<Boolean> = _canUndo.asStateFlow()
 
     /**
+     * Overlay (firme/testi) non ancora fusi, per pagina, nel viewer.
+     * Stato nel ViewModel e NON in `remember` dello schermo: aprendo
+     * "Modifica pagina" e tornando indietro, lo schermo lascia la
+     * composizione e il `remember` azzererebbe le firme gia'
+     * posizionate, facendo perdere a "Finito" il lavoro dell'utente.
+     * Il ViewModel e' legato alla NavBackStackEntry del viewer e
+     * sopravvive a quelle navigazioni.
+     */
+    private val _overlays = MutableStateFlow<Map<Int, PageOverlaysState>>(emptyMap())
+    val overlays: StateFlow<Map<Int, PageOverlaysState>> = _overlays.asStateFlow()
+
+    fun updateOverlay(
+        pageIndex: Int,
+        transform: PageOverlaysState.() -> PageOverlaysState
+    ) {
+        _overlays.value =
+            _overlays.value + (pageIndex to (_overlays.value[pageIndex] ?: PageOverlaysState()).transform())
+    }
+
+    /** Dopo un flatten riuscito ("Finito"): svuota lo stato overlay. */
+    fun clearOverlays() {
+        _overlays.value = emptyMap()
+    }
+
+    /**
      * Copia di sicurezza delle pagine attuali (righe Room + file
      * `processedPath`/`originalPath` in `cacheDir/undo/<timestamp>`), da
      * prendere PRIMA di ogni rotazione o aggregazione. Senza backup

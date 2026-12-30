@@ -46,8 +46,23 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/** Modalita' di trascinamento dei vertici nell'editor di ritaglio:
+ *  [RECT] (predefinita) sposta gli angoli in rettangolo assiale e le
+ *  maniglie laterali per asse; [PERSPECTIVE] lascia liberi i 4 angoli
+ *  del poligono per appoggiarli sui bordi del foglio quando la
+ *  fotocamera non era parallela al piano. E' uno strumento di editing,
+ *  non un'impostazione salvata: non entra nello snapshot dirty. */
+enum class CropMode { RECT, PERSPECTIVE }
+
 data class CropUiState(
     val isLoading: Boolean = true,
+    /** Modalita' di trascinamento corrente (Ritaglio / Prospettiva). */
+    val cropMode: CropMode = CropMode.RECT,
+    /** In Prospettiva: pagina gia' rettificata (warp a risoluzione
+     *  preview + filtro/regolazioni/filigrana), ricalcolata solo al
+     *  rilascio del drag (o allo switch di modalita'), non durante il
+     *  trascinamento. Null fuori da Prospettiva. */
+    val perspectivePreview: Bitmap? = null,
     // Sorgente preview (1280px max): base del filtro live in editor.
     val sourceBitmap: Bitmap? = null,
     // Sorgente preview + filtro + regolazioni (senza warp): mostrata in
@@ -161,6 +176,64 @@ class CropEnhanceViewModel(
     /** Vero quando si modifica una pagina gia' esistente (dal viewer). */
     val isEditingExistingPage: Boolean get() = pageIdArg != -1L
 
+    /** Snapshot delle impostazioni di modifica al caricamento e dopo
+     *  ogni salvataggio riuscito: base del confronto per
+     *  [hasUnsavedChanges] (Finito/Indietro chiedono conferma solo se
+     *  lo stato corrente differisce da questo). */
+    private data class EditSnapshot(
+        val corners: List<ScanCorner>,
+        val format: PageFormat,
+        val filter: PageFilter,
+        val brightness: Float,
+        val contrast: Float,
+        val exposure: Float,
+        val watermarkEnabled: Boolean,
+        val watermarkText: String,
+        val applyToAll: Boolean,
+        val signatureThreshold: Float,
+        val signatureSharpness: Float,
+        val signatureOverlay: SignatureOverlay?,
+        val textOverlay: TextOverlay?
+    )
+
+    private fun snapshotOf(state: CropUiState): EditSnapshot = EditSnapshot(
+        corners = state.corners,
+        format = state.format,
+        filter = state.filter,
+        brightness = state.brightness,
+        contrast = state.contrast,
+        exposure = state.exposure,
+        watermarkEnabled = state.watermarkEnabled,
+        watermarkText = state.watermarkText,
+        applyToAll = state.applyToAll,
+        signatureThreshold = state.signatureThreshold,
+        signatureSharpness = state.signatureSharpness,
+        signatureOverlay = state.signatureOverlay,
+        textOverlay = state.textOverlay
+    )
+
+    private var baseline: EditSnapshot? = null
+
+    private val _hasUnsavedChanges = MutableStateFlow(false)
+    /** True se ritaglio/filtri/regolazioni/filigrana/overlay differiscono
+     *  dall'ultimo caricamento o salvataggio riuscito. */
+    val hasUnsavedChanges: StateFlow<Boolean> = _hasUnsavedChanges.asStateFlow()
+
+    // Pagina gia' esistente: c'e' gia' una versione salvata su disco, quindi
+    // Finito/Indietro chiedono conferma solo per modifiche effettive. Nuove
+    // importazioni / nuove pagine / firma non salvata: finche' non avviene
+    // un salvataggio in questa sessione, Finito/Indietro chiedono sempre
+    // (anche senza modifiche: l'uscita scarterebbe la pagina importata).
+    private val _hasSavedOnce = MutableStateFlow(isEditingExistingPage)
+    val hasSavedOnce: StateFlow<Boolean> = _hasSavedOnce.asStateFlow()
+
+    /** Dopo un salvataggio riuscito: lo stato corrente diventa la base. */
+    private fun markSaved() {
+        baseline = snapshotOf(_uiState.value)
+        _hasUnsavedChanges.value = false
+        _hasSavedOnce.value = true
+    }
+
     /**
      * Nuova pagina per un documento gia' esistente (da "Aggiungi pagina"
      * nella griglia): il salvataggio deve appendere la pagina al
@@ -172,6 +245,19 @@ class CropEnhanceViewModel(
         loadPreviewSource()
         viewModelScope.launch {
             runCatching { repository.getWorkspaces() }.onSuccess { _workspaces.value = it }
+        }
+        // Baseline al primo caricamento completo, poi confronto continuo.
+        viewModelScope.launch {
+            uiState.collect { state ->
+                val base = baseline
+                if (base == null) {
+                    if (state.sourceBitmap != null && !state.isLoading) {
+                        baseline = snapshotOf(state)
+                    }
+                } else {
+                    _hasUnsavedChanges.value = snapshotOf(state) != base
+                }
+            }
         }
     }
 
@@ -302,34 +388,93 @@ class CropEnhanceViewModel(
             val src = previewSource ?: return@launch
             val state = _uiState.value
             val rendered = withContext(Dispatchers.Default) {
+                // In Prospettiva, oltre alla preview sorgente con maniglie,
+                // ricalcola anche la pagina rettificata: aggiornata solo
+                // qui (rilascio del drag / cambio modalita'), mai durante
+                // il trascinamento, per non ricalcolare il warp a dita
+                // sullo schermo. Warp a risoluzione preview, poi stessi
+                // filtro/regolazioni/filigrana della preview principale.
+                // runCatching: un warp fallito non deve mai chiudere
+                // l'editor; l'inset semplicemente resta assente.
+                val rectified = if (!isSignatureMode && state.cropMode == CropMode.PERSPECTIVE) {
+                    runCatching {
+                        val (warped, _) = ImageProcessor.warpToFormat(
+                            src, state.corners, state.format,
+                            maxDimension = ImageProcessor.PREVIEW_MAX_DIMENSION
+                        )
+                        val filtered = ImageProcessor.applyFilter(warped, state.filter)
+                        val adjusted = ImageProcessor.applyManualAdjustments(
+                            filtered, state.brightness, state.contrast, state.exposure
+                        )
+                        if (state.watermarkEnabled) {
+                            WatermarkRenderer.apply(
+                                adjusted,
+                                state.watermarkText.ifBlank { defaultWatermarkText() }
+                            )
+                        } else {
+                            adjusted
+                        }
+                    }.getOrNull()
+                } else {
+                    null
+                }
                 val filtered = ImageProcessor.applyFilter(src, state.filter)
                 val adjusted = ImageProcessor.applyManualAdjustments(
                     filtered, state.brightness, state.contrast, state.exposure
                 )
-                // Modalita' firma: trasparenza reale in tempo reale, cosi'
-                // la scacchiera mostra subito cosa diventa trasparente.
-                if (isSignatureMode) {
-                    SignatureProcessor.applyTransparency(
+                when {
+                    isSignatureMode -> SignatureProcessor.applyTransparency(
                         adjusted,
                         state.signatureThreshold.toInt(),
                         state.signatureSharpness.toInt()
                     )
-                } else {
-                    adjusted
-                }
+                    // Filigrana esposta subito in anteprima (su copia, come
+                    // al salvataggio): l'utente vede l'effetto prima di
+                    // confermare; al salvataggio viene fusa sulla pagina
+                    // warpata a piena risoluzione.
+                    state.watermarkEnabled -> WatermarkRenderer.apply(
+                        adjusted,
+                        state.watermarkText.ifBlank { defaultWatermarkText() }
+                    )
+                    else -> adjusted
+                } to rectified
             }
-            _uiState.update { it.copy(isLoading = false, previewBitmap = rendered) }
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    previewBitmap = rendered.first,
+                    perspectivePreview = rendered.second
+                )
+            }
         }
     }
 
     /**
      * Commit dei vertici: chiamata dall'editor SOLO al rilascio del drag
-     * (onDragEnd). Durante il trascinamento l'overlay usa uno stato locale
-     * e la prospettiva non viene ricalcolata; qui l'anteprima si aggiorna
-     * una sola volta. I vertici non toccati arrivano gia' invariati.
+     * (onDragEnd). Durante il trascinamento l'overlay usa uno stato locale;
+     * qui l'anteprima si aggiorna una sola volta. Gli angoli trascinati
+     * spostano i due lati adiacenti (rettangolo assiale, niente
+     * prospettiva): i vertici arrivano gia' coerenti tra loro.
      */
     fun onCornersChanged(corners: List<ScanCorner>) {
         _uiState.update { it.copy(corners = corners) }
+        schedulePreview()
+    }
+
+    /** Passa tra Ritaglio e Prospettiva. Al ritorno a Ritaglio il quad
+     *  viene ri-sanato nel suo rettangolo circoscrivente, cosi' le
+     *  invarianti del drag rettangolare tornano a valere subito. In
+     *  modalita' firma la prospettiva non ha senso: resta Ritaglio. */
+    fun setCropMode(mode: CropMode) {
+        if (isSignatureMode && mode == CropMode.PERSPECTIVE) return
+        if (_uiState.value.cropMode == mode) return
+        _uiState.update {
+            if (mode == CropMode.RECT) {
+                it.copy(cropMode = mode, corners = ImageProcessor.toBoundingRect(it.corners))
+            } else {
+                it.copy(cropMode = mode)
+            }
+        }
         schedulePreview()
     }
 
@@ -353,7 +498,12 @@ class CropEnhanceViewModel(
             }
             _uiState.update { it.copy(isDetecting = false) }
             if (detected != null) {
-                onCornersChanged(detected)
+                // In Ritaglio il rilevamento inclinato viene sanato nel
+                // rettangolo circoscrivente; in Prospettiva resta il quad.
+                val finalCorners =
+                    if (_uiState.value.cropMode == CropMode.PERSPECTIVE) detected
+                    else ImageProcessor.toBoundingRect(detected)
+                onCornersChanged(finalCorners)
             } else {
                 // Fallback sicuro: riquadro sui bordi della foto con
                 // leggero margine (0.02–0.98), mai un quad azzardato.
@@ -367,7 +517,7 @@ class CropEnhanceViewModel(
     }
 
     /**
-     * OCR on-device (ML Kit) sulla foto corrente: copia il testo
+     * OCR on-device (Tesseract) sulla foto corrente: copia il testo
      * riconosciuto negli appunti. Usa la sorgente preview 1280px
      * (gia' orientata EXIF); in assenza ricade sul file sorgente.
      * Il riconoscimento non modifica ritaglio, filtri o salvataggio.
@@ -396,11 +546,15 @@ class CropEnhanceViewModel(
         }
     }
 
-    fun onWatermarkEnabledChanged(enabled: Boolean) =
+    fun onWatermarkEnabledChanged(enabled: Boolean) {
         _uiState.update { it.copy(watermarkEnabled = enabled) }
+        schedulePreview()
+    }
 
-    fun onWatermarkTextChanged(text: String) =
+    fun onWatermarkTextChanged(text: String) {
         _uiState.update { it.copy(watermarkText = text) }
+        schedulePreview()
+    }
 
     private fun defaultWatermarkText(): String =
         WatermarkRenderer.defaultText(
@@ -514,6 +668,7 @@ class CropEnhanceViewModel(
                 if (!ok) error(application.getString(R.string.signature_process_failed))
                 scanSession?.setSignatureSaved(true)
                 _uiState.update { it.copy(isSaving = false) }
+                markSaved()
                 _events.emit(CropEvent.SignatureSaved)
             }.onFailure { error ->
                 _uiState.update {
@@ -734,6 +889,7 @@ class CropEnhanceViewModel(
                 val page = processCurrentPage()
                 session.addPage(page)
                 _uiState.update { it.copy(isSaving = false) }
+                markSaved()
                 _events.emit(CropEvent.PageAdded(session.pendingPages.value.size))
             }.onFailure { error ->
                 _uiState.update {
@@ -837,6 +993,7 @@ class CropEnhanceViewModel(
                 )
                 scanSession?.clearPendingPages()
                 _uiState.update { it.copy(isSaving = false) }
+                markSaved()
                 _events.emit(
                     CropEvent.PdfSaved(
                         application.getString(R.string.pdf_saved, safeName, allPages.size)
@@ -942,14 +1099,8 @@ class CropEnhanceViewModel(
         repository.getPages(documentIdArg).firstOrNull { it.id == pageId }?.pageIndex
             ?: repository.getPages(documentIdArg).size
 
-    private fun ensurePdfName(raw: String): String {
-        val trimmed = raw.trim()
-        return when {
-            trimmed.isBlank() -> "folio-${java.time.LocalDate.now()}.pdf"
-            trimmed.endsWith(".pdf", ignoreCase = true) -> trimmed
-            else -> "$trimmed.pdf"
-        }
-    }
+    private fun ensurePdfName(raw: String): String =
+        sanitizedPdfFileName(raw, "folio-${java.time.LocalDate.now()}.pdf")
 
     /**
      * Salvataggio a piena risoluzione su Dispatchers.IO: warp + filtro +
@@ -1043,6 +1194,7 @@ class CropEnhanceViewModel(
                 // Senza questo reset il pulsante Salva restava in spinner
                 // e la LinearProgressIndicator girava per sempre.
                 _uiState.update { it.copy(isSaving = false) }
+                markSaved()
             }.onFailure { error ->
                 _uiState.update {
                     it.copy(isSaving = false, errorMessage = error.message ?: application.getString(R.string.save_failed))

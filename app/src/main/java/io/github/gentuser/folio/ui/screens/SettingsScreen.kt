@@ -310,12 +310,12 @@ fun SettingsScreen(
                         )
                         Column(Modifier.weight(1f)) {
                             Text(
-                                stringResource(R.string.import_camscanner),
+                                stringResource(R.string.import_from_folder),
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                stringResource(R.string.import_camscanner_subtitle),
+                                stringResource(R.string.import_from_folder_subtitle),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -355,12 +355,14 @@ fun SettingsScreen(
                                     .clickable {
                                         if (selectedLanguage != tag) {
                                             selectedLanguage = tag
+                                            // commit() sincrono: il recreate() immediato
+                                            // deve leggere gia' la nuova preferenza.
                                             prefs.edit()
                                                 .putString(
                                                     io.github.gentuser.folio.FolioApplication.PREF_LANGUAGE,
                                                     tag
                                                 )
-                                                .apply()
+                                                .commit()
                                             (context as? android.app.Activity)?.recreate()
                                         }
                                     }
@@ -439,7 +441,7 @@ fun SettingsScreen(
     if (showImportHint) {
         AlertDialog(
             onDismissRequest = { showImportHint = false },
-            title = { Text(stringResource(R.string.import_camscanner)) },
+            title = { Text(stringResource(R.string.import_from_folder)) },
             text = {
                 Text(stringResource(R.string.import_hint))
             },

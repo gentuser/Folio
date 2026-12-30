@@ -897,23 +897,35 @@ private fun BottomAction(
             .fillMaxHeight()
             .clickable(onClick = onClick)
     ) {
-        if (highlighted) {
-            // Voce centrale: icona 26.dp in pillola primaryContainer.
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer)
-                    .padding(6.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    icon, contentDescription = stringResource(label), tint = tint,
-                    modifier = Modifier.size(26.dp)
-                )
-            }
-        } else {
-            Icon(icon, contentDescription = stringResource(label), tint = tint, modifier = Modifier.size(24.dp))
+        // Zona icona di altezza FISSA per tutte le voci: prima la pillola
+        // evidenziata (icona 26.dp + padding 6.dp = 38.dp) spingeva
+        // icona ed etichetta fuori allineamento rispetto alle altre
+        // (icona nuda 24.dp). Ora il contenuto e' centrato nello stesso
+        // Box e le etichette partono tutte dalla stessa riga.
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .then(
+                    if (highlighted) {
+                        Modifier
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                            .padding(6.dp)
+                    } else {
+                        Modifier
+                    }
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            // Stessa dimensione per tutte le voci: prima le non evidenziate
+            // erano 24.dp contro i 26.dp di Scansiona e Galleria (glyph gia'
+            // piu' "vuoto") sembrava piu' piccola / fuori riga.
+            Icon(
+                icon, contentDescription = stringResource(label), tint = tint,
+                modifier = Modifier.size(26.dp)
+            )
         }
+        Spacer(Modifier.height(4.dp))
         Text(
             stringResource(label),
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),

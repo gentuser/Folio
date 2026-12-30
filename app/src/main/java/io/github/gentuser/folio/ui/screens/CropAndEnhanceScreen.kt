@@ -7,6 +7,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -74,14 +75,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -101,6 +101,7 @@ import androidx.compose.ui.unit.sp
 import io.github.gentuser.folio.R
 import io.github.gentuser.folio.data.model.PageFilter
 import io.github.gentuser.folio.ui.components.PdfQualitySlider
+import io.github.gentuser.folio.ui.components.UnsavedChangesDialog
 import io.github.gentuser.folio.ui.components.labelRes
 import io.github.gentuser.folio.ui.components.pluralStringResource
 import io.github.gentuser.folio.data.model.PageFormat
@@ -136,24 +137,60 @@ fun CropAndEnhanceScreen(
     var showTextDialog by remember { mutableStateOf(false) }
     var textDraft by remember { mutableStateOf("") }
     var textColorDraft by remember { mutableStateOf(android.graphics.Color.BLACK) }
-    var saved by remember { mutableStateOf(false) }
+    // Conferma uscita con modifiche non salvate (Finito, freccia o tasto
+    // Indietro). "Salva" dal dialog avvia il salvataggio normale e, a
+    // salvataggio riuscito, completa l'uscita (pendingFinishAfterSave).
+    var showUnsavedDialog by remember { mutableStateOf(false) }
+    var pendingFinishAfterSave by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
-    // Dopo un salvataggio completato, Indietro va subito alla Home
-    // invece di ricadere nelle schermate di scatto/ritaglio passate.
-    // Prima del salvataggio resta il comportamento standard (popBackStack).
-    // In modalita' firma Indietro = Annulla: scarta lo scatto e torna
-    // direttamente a Impostazioni.
-    // In "Modifica pagina" Indietro torna sempre al viewer (popBackStack
-    // standard), anche dopo il salvataggio: niente salto alla Home.
-    BackHandler(enabled = isSignatureMode || (saved && !viewModel.isEditingExistingPage)) {
-        if (isSignatureMode) {
-            viewModel.cancelSignature()
-            onSignatureDone()
-        } else {
-            onFinished()
+    /** Uscita senza salvataggio: Home per i nuovi documenti, viewer per
+     *  "Modifica pagina", Impostazioni per la firma. */
+    fun doFinish() {
+        when {
+            isSignatureMode -> {
+                viewModel.cancelSignature()
+                onSignatureDone()
+            }
+            viewModel.isEditingExistingPage || viewModel.isAddingPageToDocument -> onBack()
+            else -> onFinished()
         }
     }
+
+    /** Finito / freccia / tasto Indietro: chiede conferma ("Salvare le
+     *  modifiche?") se ci sono modifiche non salvate oppure se la pagina
+     *  non e' mai stata salvata in questa sessione (importazione nuova:
+     *  l'uscita la scarterebbe); altrimenti esce subito. */
+    fun requestExit() {
+        if (uiState.isSaving || showSaveDialog || showTextDialog) return
+        if (viewModel.hasUnsavedChanges.value || !viewModel.hasSavedOnce.value) {
+            showUnsavedDialog = true
+        } else {
+            doFinish()
+        }
+    }
+
+    /** "Salva" dal dialog modifiche non salvate: salvataggio normale
+     *  (dialog PDF per i nuovi documenti, save() diretto altrimenti),
+     *  uscita completata dagli eventi PdfSaved/LegacySaved. */
+    fun onUnsavedSave() {
+        showUnsavedDialog = false
+        when {
+            isSignatureMode -> viewModel.saveSignature()
+            viewModel.isEditingExistingPage || viewModel.isAddingPageToDocument -> {
+                pendingFinishAfterSave = true
+                viewModel.save(addAnotherPage = false)
+            }
+            else -> {
+                pendingFinishAfterSave = true
+                showSaveDialog = true
+            }
+        }
+    }
+
+    // Indietro (sistema o freccia) passa sempre per requestExit: con
+    // modifiche non salvate mostra il dialog, altrimenti esce subito.
+    BackHandler(enabled = !uiState.isSaving) { requestExit() }
     val eventContext = LocalContext.current
 
     LaunchedEffect(viewModel) {
@@ -164,17 +201,22 @@ fun CropAndEnhanceScreen(
                     onSaveAndAddAnother(documentId)
                 }
                 is CropEvent.PdfSaved -> {
-                    // Resta nella schermata: conferma non invasiva e
-                    // pulsante "Finito" nella TopAppBar.
                     snackbarHostState.showSnackbar(event.message)
-                    saved = true
+                    if (pendingFinishAfterSave) {
+                        pendingFinishAfterSave = false
+                        doFinish()
+                    }
                 }
                 is CropEvent.LegacySaved -> {
                     if (event.addAnotherPage) {
+                        pendingFinishAfterSave = false
                         onSaveAndAddAnother(event.documentId)
                     } else {
                         snackbarHostState.showSnackbar(eventContext.getString(R.string.document_saved))
-                        saved = true
+                        if (pendingFinishAfterSave) {
+                            pendingFinishAfterSave = false
+                            doFinish()
+                        }
                     }
                 }
                 is CropEvent.SheetNotDetected -> {
@@ -211,22 +253,17 @@ fun CropAndEnhanceScreen(
                     )
                 },
                 navigationIcon = {
-                    IconButton(
-                        onClick = {
-                            if (isSignatureMode) {
-                                viewModel.cancelSignature()
-                                onSignatureDone()
-                            } else {
-                                onBack()
-                            }
-                        }
-                    ) {
+                    IconButton(onClick = { requestExit() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
                     }
                 },
                 actions = {
-                    if (saved && !isSignatureMode && !viewModel.isEditingExistingPage) {
-                        Button(onClick = onFinished) { Text(stringResource(R.string.finished)) }
+                    // Finito sempre visibile (appena importata la foto):
+                    // finche' non c'e' un salvataggio (o ci sono modifiche)
+                    // chiede conferma, altrimenti esce subito; l'uscita e'
+                    // sempre gestita da requestExit.
+                    if (!isSignatureMode) {
+                        Button(onClick = { requestExit() }) { Text(stringResource(R.string.finished)) }
                     }
                 }
             )
@@ -264,8 +301,9 @@ fun CropAndEnhanceScreen(
                     corners = uiState.corners,
                     showHandles = true,
                     checkerboard = isSignatureMode,
+                    cropMode = uiState.cropMode,
                     onCornersChanged = viewModel::onCornersChanged,
-                    modifier = Modifier.fillMaxSize().padding(16.dp)
+                    modifier = Modifier.fillMaxSize().padding(12.dp)
                 )
                 // Firma/testo: overlay modificabili sopra l'anteprima,
                 // in coordinate della pagina warpata (proiettate sul quad).
@@ -281,8 +319,70 @@ fun CropAndEnhanceScreen(
                     textEditing = uiState.textEditing,
                     onSignatureTransform = viewModel::updateSignatureTransform,
                     onTextTransform = viewModel::updateTextTransform,
-                    modifier = Modifier.fillMaxSize().padding(16.dp)
+                    modifier = Modifier.fillMaxSize().padding(12.dp)
                 )
+                // Prospettiva: miniatura della pagina gia' rettificata,
+                // aggiornata al rilascio del drag (mai durante). Nessun
+                // pointerInput: i tocchi passano all'editor sottostante.
+                uiState.perspectivePreview?.let { rectified ->
+                    // Nel margine destro (fuori dal rettangolo immagine in
+                    // verticale) per non coprire i manichi degli angoli.
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(start = 8.dp, end = 8.dp, bottom = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        // Dimensione fissa: con aspectRatio da solo, un quad
+                        // stretto/allungato faceva crescere l'inset in altezza
+                        // fin sopra l'immagine principale. Fit dentro il riquadro.
+                        Image(
+                            bitmap = rectified.asImageBitmap(),
+                            contentDescription = stringResource(R.string.perspective_preview),
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .width(96.dp)
+                                .height(140.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp))
+                                .background(MaterialTheme.colorScheme.surface)
+                        )
+                        Text(
+                            stringResource(R.string.perspective_preview),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // Modalita' di trascinamento: Ritaglio (predefinito, rettangolo
+            // assiale) o Prospettiva (4 angoli liberi del poligono, per
+            // fogli fotografati non in parallelo al piano). Visibile in
+            // tutte le viste di modifica pagina / acquisizione (import,
+            // fotocamera, aggiunta pagina, modifica pagina esistente);
+            // esclusa dalla firma, dove la cornice resta rettangolare.
+            if (!isSignatureMode) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = uiState.cropMode == CropMode.RECT,
+                        onClick = { viewModel.setCropMode(CropMode.RECT) },
+                        label = { Text(stringResource(R.string.crop_mode_rect)) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilterChip(
+                        selected = uiState.cropMode == CropMode.PERSPECTIVE,
+                        onClick = { viewModel.setCropMode(CropMode.PERSPECTIVE) },
+                        label = { Text(stringResource(R.string.crop_mode_perspective)) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
 
             // --- Controlli unificati: filtri sempre visibili, poi
@@ -292,7 +392,7 @@ fun CropAndEnhanceScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 260.dp)
+                    .heightIn(max = 176.dp)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp)
             ) {
@@ -810,6 +910,19 @@ fun CropAndEnhanceScreen(
         )
     }
 
+    if (showUnsavedDialog) {
+        // Tre azioni: "Annulla uscita" resta in modifica, "Scarta" esce
+        // senza salvare, "Salva" salva e completa l'uscita.
+        UnsavedChangesDialog(
+            onDismiss = { showUnsavedDialog = false },
+            onSave = { onUnsavedSave() },
+            onDiscard = {
+                showUnsavedDialog = false
+                doFinish()
+            }
+        )
+    }
+
     if (showSaveDialog) {
         SavePdfDialog(
             pendingPageCount = pendingPages.size,
@@ -824,9 +937,30 @@ fun CropAndEnhanceScreen(
 }
 
 /**
+ * Nome PDF sicuro: mai vuoto, mai solo l'estensione (es. ".pdf"), sempre
+ * con estensione `.pdf`. Va bene anche per "m.pdf" (primo carattere
+ * battuto su un nome pre-selezionato): resta un nome valido, ma un
+ * campo svuotato ricade sul nome predefinito invece di salvare ".pdf".
+ */
+internal fun sanitizedPdfFileName(raw: String, defaultName: String): String {
+    val trimmed = raw.trim().trimEnd('.', ' ')
+    if (trimmed.isBlank()) return defaultName
+    val base = if (trimmed.endsWith(".pdf", ignoreCase = true)) {
+        trimmed.dropLast(4).trim()
+    } else {
+        trimmed
+    }
+    if (base.isBlank()) return defaultName
+    return if (trimmed.endsWith(".pdf", ignoreCase = true)) trimmed else "$trimmed.pdf"
+}
+
+/**
  * Popup di salvataggio PDF: nome file precompilato (`folio-YYYY-MM-DD.pdf`)
- * con la parte prima di `.pdf` gia' selezionata e focus attivo, e scelta
- * della destinazione (Archivio App / cartella via Storage Access Framework).
+ * con la parte prima di `.pdf` gia' selezionata, e scelta della
+ * destinazione (Archivio App / cartella via Storage Access Framework).
+ * Niente auto-focus: l'apertura della tastiera non deve spostare i
+ * pulsanti Annulla/Salva dietro la tastiera (prima un tocco sulle loro
+ * coordinate pre-tastiera finiva sui tasti e sostituiva il nome).
  */
 @Composable
 fun SavePdfDialog(
@@ -868,12 +1002,6 @@ fun SavePdfDialog(
     var pendingSafPassword by remember { mutableStateOf<String?>(null) }
     var protectWithPassword by remember { mutableStateOf(false) }
     var password by remember { mutableStateOf("") }
-    val focusRequester = remember { FocusRequester() }
-
-    LaunchedEffect(Unit) {
-        focusRequester.requestFocus()
-    }
-
     val createDocumentLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/pdf")
     ) { uri ->
@@ -905,8 +1033,7 @@ fun SavePdfDialog(
                     label = { Text(stringResource(R.string.file_name)) },
                     singleLine = true,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(focusRequester),
+                        .fillMaxWidth(),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Uri,
                         imeAction = ImeAction.Done
@@ -1023,10 +1150,7 @@ fun SavePdfDialog(
         },
         confirmButton = {
             TextButton(onClick = {
-                val name = fileName.text.trim().let {
-                    if (it.isBlank()) defaultName
-                    else if (it.endsWith(".pdf", ignoreCase = true)) it else "$it.pdf"
-                }
+                val name = sanitizedPdfFileName(fileName.text, defaultName)
                 val effectivePassword = if (protectWithPassword) password.trim().takeIf { it.isNotEmpty() } else null
                 if (destination == SaveDestination.SAF) {
                     pendingSafName = name
@@ -1103,7 +1227,9 @@ private fun AdjustmentSlider(
 }
 
 private fun valueText(value: Float, range: ClosedFloatingPointRange<Float>): String =
-    if (range.start < 0f) "${value.toInt()}" else "${(value * 100).toInt()}%"
+    // Percentuale solo per scale di rapporto (es. contrasto 0.5..2.5):
+    // soglia (0..255) e smoothing (0..100) mostrano il valore intero.
+    if (range.start < 0f || range.endInclusive > 3f) "${value.toInt()}" else "${(value * 100).toInt()}%"
 
 /**
  * Effetto esplicito della scelta Formato: riguarda SOLO il PDF finale,
@@ -1290,6 +1416,9 @@ private fun CropEditor(
     showHandles: Boolean = true,
     /** Modalita' firma: scacchiera sotto la bitmap, trasparenza reale. */
     checkerboard: Boolean = false,
+    /** Ritaglio: angoli in rettangolo + maniglie laterali. Prospettiva:
+     *  solo i 4 angoli del poligono, liberi (warp al salvataggio). */
+    cropMode: CropMode = CropMode.RECT,
     onCornersChanged: (List<ScanCorner>) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1297,6 +1426,7 @@ private fun CropEditor(
     // pointerInput e' registrato una sola volta: i vertici devono essere letti
     // da uno stato aggiornato, non dalla lambda catturata alla prima composizione.
     val cornersState = androidx.compose.runtime.rememberUpdatedState(corners)
+    val cropModeState = androidx.compose.runtime.rememberUpdatedState(cropMode)
     var draggedIndex by remember { mutableIntStateOf(-1) }
     var draggedEdge by remember { mutableIntStateOf(-1) }
     var dragPosition by remember { mutableStateOf<Offset?>(null) }
@@ -1419,13 +1549,19 @@ private fun CropEditor(
     Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(bitmap, showHandles) {
+                .pointerInput(bitmap, showHandles, cropMode) {
                     if (!showHandles) return@pointerInput // Tab Filtri: nessun drag.
                     detectDragGestures(
                         onDragStart = { offset ->
-                            // Priorita' ai vertici sugli angoli, poi alle maniglie laterali.
+                            // Priorita' ai vertici; le maniglie laterali
+                            // esistono solo in Ritaglio (in Prospettiva
+                            // contano solo i 4 angoli del poligono).
                             draggedIndex = nearestCorner(offset)
-                            draggedEdge = if (draggedIndex < 0) nearestEdge(offset) else -1
+                            draggedEdge = if (draggedIndex < 0 && cropModeState.value == CropMode.RECT) {
+                                nearestEdge(offset)
+                            } else {
+                                -1
+                            }
                             if (draggedIndex >= 0 || draggedEdge >= 0) {
                                 dragCorners = cornersState.value
                                 dragPosition = offset
@@ -1443,9 +1579,15 @@ private fun CropEditor(
                             // Solo stato locale: nessuna prospettiva/filtro
                             // ricalcolata finche' il dito e' sullo schermo.
                             dragCorners = if (draggedIndex >= 0) {
-                                ImageProcessor.moveCorner(
-                                    dragCorners, draggedIndex, viewToNormalized(newPosition)
-                                )
+                                if (cropModeState.value == CropMode.PERSPECTIVE) {
+                                    ImageProcessor.moveCornerFree(
+                                        dragCorners, draggedIndex, viewToNormalized(newPosition)
+                                    )
+                                } else {
+                                    ImageProcessor.moveCorner(
+                                        dragCorners, draggedIndex, viewToNormalized(newPosition)
+                                    )
+                                }
                             } else {
                                 // Rigido: verticali solo x, orizzontali solo y.
                                 ImageProcessor.moveEdge(
@@ -1565,9 +1707,10 @@ private fun CropEditor(
                         cap = StrokeCap.Round
                     )
                 }
-                // Maniglie laterali a pillola al centro di ogni lato,
-                // ruotate lungo il segmento (36dp x 8dp, bordo bianco).
-                edgeEndpoints.forEachIndexed { edgeIndex, (aIndex, bIndex) ->
+                // Maniglie laterali a pillola al centro di ogni lato
+                // (solo in Ritaglio): in Prospettiva il poligono si
+                // muove dai soli 4 angoli.
+                if (cropMode == CropMode.RECT) edgeEndpoints.forEachIndexed { edgeIndex, (aIndex, bIndex) ->
                     val a = points[aIndex]
                     val b = points[bIndex]
                     val midpoint = Offset((a.x + b.x) / 2f, (a.y + b.y) / 2f)

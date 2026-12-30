@@ -2,6 +2,8 @@ package io.github.gentuser.folio.data.model
 
 import android.graphics.PointF
 import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.atan2
 import kotlin.math.roundToInt
 
 /** Orientamento risolto di una singola pagina (mai assunto dal documento intero). */
@@ -151,14 +153,31 @@ data class ScanCorner(val x: Float, val y: Float) {
             ScanCorner(inset, 1f - inset)
         )
 
-        /** Ordine canonico: alto-sinistra, alto-destra, basso-destra, basso-sinistra. */
+        /**
+         * Ordine canonico: alto-sinistra, alto-destra, basso-destra,
+         * basso-sinistra. Ordinamento ANGOLARE attorno al centroide
+         * (come nel rilevamento), poi rotazione a partire dal vertice
+         * piu' allineato alla diagonale alto-sinistra (-135 deg). Il
+         * vecchio metodo somma/differenza falliva sui quad inclinati:
+         * poteva assegnare lo stesso vertice due volte e perdere un
+         * angolo, facendo fallire `setPolyToPoly` al warp. (Anche
+         * `min(x+y)` fallisce se TL viene trascinato molto a destra.)
+         */
         fun ordered(corners: List<ScanCorner>): List<ScanCorner> {
             require(corners.size == 4) { "Occorrono esattamente 4 vertici" }
-            val topLeft = corners.minBy { it.x + it.y }
-            val bottomRight = corners.maxBy { it.x + it.y }
-            val topRight = corners.maxBy { it.x - it.y }
-            val bottomLeft = corners.minBy { it.x - it.y }
-            return listOf(topLeft, topRight, bottomRight, bottomLeft)
+            val cx = corners.sumOf { it.x.toDouble() } / 4.0
+            val cy = corners.sumOf { it.y.toDouble() } / 4.0
+            val byAngle = corners.sortedBy {
+                atan2(it.y.toDouble() - cy, it.x.toDouble() - cx)
+            }
+            val start = byAngle.indices.minByOrNull { idx ->
+                var d = kotlin.math.abs(
+                    atan2(byAngle[idx].y.toDouble() - cy, byAngle[idx].x.toDouble() - cx) + 3 * PI / 4.0
+                )
+                if (d > PI) d = 2 * PI - d
+                d
+            } ?: 0
+            return byAngle.drop(start) + byAngle.take(start)
         }
     }
 }

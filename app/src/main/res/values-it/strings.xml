@@ -108,6 +108,9 @@
     <string name="guide_format_letter">Lettera</string>
     <string name="guide_format_free">Libero</string>
     <string name="crop_and_filters">Ritaglio e filtri</string>
+    <string name="crop_mode_rect">Ritaglio</string>
+    <string name="crop_mode_perspective">Prospettiva</string>
+    <string name="perspective_preview">Anteprima rettificata</string>
     <string name="detect_sheet">Rileva foglio</string>
     <string name="reset">Ripristina</string>
     <string name="apply_to_all_pages">Applica a tutte le pagine</string>
@@ -164,9 +167,9 @@
     <string name="archive_and_workspaces">Archivio e Aree di Lavoro</string>
     <string name="base_path">Percorso base sul dispositivo:</string>
     <string name="storage_persistence_text">Documenti e PDF sono salvati in filesDir (persistente tra gli aggiornamenti dell\'app); cacheDir è usata solo per i file temporanei della sessione in corso.</string>
-    <string name="import_camscanner">Importa da CamScanner</string>
-    <string name="import_camscanner_subtitle">Importa in blocco PDF e immagini dalla cartella di esportazione</string>
-    <string name="import_hint">Seleziona la cartella CamScanner (es. Documenti/CamScanner o Download). Verranno importati PDF e immagini, saltando i duplicati.</string>
+    <string name="import_from_folder">Importa da cartella</string>
+    <string name="import_from_folder_subtitle">Importa in blocco PDF e immagini dalla cartella di esportazione</string>
+    <string name="import_hint">Seleziona una cartella con PDF e immagini (es. Documenti o Download). Verranno importati PDF e immagini, saltando i duplicati.</string>
     <string name="import_in_progress">Importazione in corso</string>
     <string name="import_progress">Importazione %1$d / %2$d...</string>
     <string name="scanning_folder">Scansione cartella...</string>
@@ -335,4 +338,8 @@
     <string name="copy">Copia</string>
     <string name="qr_codes">Codici QR</string>
     <string name="edit_page">Modifica pagina</string>
+    <string name="unsaved_changes_title">Salvare la modifica?</string>
+    <string name="unsaved_changes_message">Hai modifiche non salvate. Salvare prima di uscire?</string>
+    <string name="cancel_exit">Annulla uscita</string>
+    <string name="discard_changes">Scarta</string>
 </resources>

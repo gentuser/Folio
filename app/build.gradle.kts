@@ -57,8 +57,9 @@ dependencies {
     implementation(libs.androidx.camera.view)
     implementation(libs.androidx.exifinterface)
     implementation(libs.androidx.documentfile)
-    implementation(libs.mlkit.text.recognition)
-    implementation(libs.mlkit.barcode.scanning)
+    // OCR FOSS: Tesseract (JitPack). Nessun ML Kit / Play Services / Firebase.
+    implementation(libs.tesseract4android.core)
+    implementation(libs.zxing.core)
 
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
