@@ -46,9 +46,15 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CreditCard
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Euro
+import androidx.compose.material.icons.filled.HealthAndSafety
+import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.Receipt
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -124,7 +130,10 @@ import io.github.gentuser.folio.data.model.SignatureOverlay
 import io.github.gentuser.folio.data.model.TextOverlay
 import io.github.gentuser.folio.data.repository.DocumentRepository
 import io.github.gentuser.folio.domain.ImageProcessor
-import io.github.gentuser.folio.domain.OcrFields
+import io.github.gentuser.folio.ocr.extractor.ExtractedField
+import io.github.gentuser.folio.ocr.extractor.ExtractedFieldType
+import io.github.gentuser.folio.ocr.extractor.OcrFieldExtractor
+import io.github.gentuser.folio.ui.components.labelRes
 import io.github.gentuser.folio.domain.OcrIndexer
 import io.github.gentuser.folio.domain.OcrManager
 import io.github.gentuser.folio.ui.components.UnsavedChangesDialog
@@ -238,7 +247,12 @@ fun DocumentViewerScreen(
     // estratti offline via regex. La strip compare solo se c'e'
     // almeno un campo. ---
     val ocrText = uiState.document?.ocrText.orEmpty()
-    val ocrFields = remember(ocrText) { OcrFields.extract(ocrText) }
+    // Estrazione offline su Dispatchers.Default: il testo indicizzato
+    // non viene mai alterato, l'estrattore lavora su una copia.
+    var ocrFields by remember { mutableStateOf<List<ExtractedField>>(emptyList()) }
+    LaunchedEffect(ocrText) {
+        ocrFields = withContext(Dispatchers.Default) { OcrFieldExtractor.extract(ocrText) }
+    }
     var showFieldsSheet by remember { mutableStateOf(false) }
     var showRawOcr by remember { mutableStateOf(false) }
     var copiedFieldId by remember { mutableStateOf<String?>(null) }
@@ -251,14 +265,7 @@ fun DocumentViewerScreen(
         }
     }
 
-    fun fieldLabel(category: OcrFields.Category): String = context.getString(
-        when (category) {
-            OcrFields.Category.DATE -> R.string.ocr_field_date
-            OcrFields.Category.AMOUNT -> R.string.ocr_field_amount
-            OcrFields.Category.IBAN -> R.string.ocr_field_iban
-            OcrFields.Category.FISCAL_CODE -> R.string.ocr_field_fiscal_code
-        }
-    )
+    fun fieldLabel(type: ExtractedFieldType): String = context.getString(type.labelRes())
 
     fun copyToClipboard(text: String, snackbarMessage: String) {
         val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
@@ -267,11 +274,11 @@ fun DocumentViewerScreen(
         scope.launch { snackbarHostState.showSnackbar(snackbarMessage) }
     }
 
-    fun copyField(field: OcrFields.Field) {
+    fun copyField(field: ExtractedField) {
         copiedFieldId = field.id
         copyToClipboard(
-            field.copyValue,
-            context.getString(R.string.ocr_field_copied, fieldLabel(field.category))
+            field.value,
+            context.getString(R.string.ocr_field_copied, fieldLabel(field.type))
         )
     }
 
@@ -465,7 +472,7 @@ fun DocumentViewerScreen(
                         items(ocrFields, key = { it.id }) { field ->
                             OcrFieldChip(
                                 field = field,
-                                label = fieldLabel(field.category),
+                                label = fieldLabel(field.type),
                                 copied = copiedFieldId == field.id,
                                 onClick = { copyField(field) }
                             )
@@ -1162,13 +1169,27 @@ internal fun currentPageIndex(
         ?: fallback
 }
 
-/** Icona per categoria campo OCR. */
-private fun ocrFieldIcon(category: OcrFields.Category): androidx.compose.ui.graphics.vector.ImageVector =
-    when (category) {
-        OcrFields.Category.DATE -> Icons.Filled.CalendarToday
-        OcrFields.Category.AMOUNT -> Icons.Filled.Euro
-        OcrFields.Category.IBAN -> Icons.Filled.AccountBalance
-        OcrFields.Category.FISCAL_CODE -> Icons.Filled.Badge
+/** Icona per tipo di campo estratto dall'OCR. */
+private fun ocrFieldIcon(type: ExtractedFieldType): androidx.compose.ui.graphics.vector.ImageVector =
+    when (type) {
+        ExtractedFieldType.AMOUNT -> Icons.Filled.Euro
+        ExtractedFieldType.DATE -> Icons.Filled.CalendarToday
+        ExtractedFieldType.IBAN, ExtractedFieldType.BIC -> Icons.Filled.AccountBalance
+        ExtractedFieldType.EMAIL -> Icons.Filled.Email
+        ExtractedFieldType.PHONE -> Icons.Filled.Phone
+        ExtractedFieldType.INVOICE_NUMBER -> Icons.Filled.Receipt
+        ExtractedFieldType.IT_TAX_CODE, ExtractedFieldType.IT_VAT,
+        ExtractedFieldType.ES_DNI, ExtractedFieldType.ES_NIE,
+        ExtractedFieldType.ES_NIF_CIF, ExtractedFieldType.PT_NIF,
+        ExtractedFieldType.UK_NINO, ExtractedFieldType.UK_UTR,
+        ExtractedFieldType.DE_STEUER_ID -> Icons.Filled.Badge
+        ExtractedFieldType.IT_HEALTH_CARD, ExtractedFieldType.FR_NIR,
+        ExtractedFieldType.PT_NISS, ExtractedFieldType.ES_NUSS,
+        ExtractedFieldType.DE_RV_NUMBER, ExtractedFieldType.US_SSN,
+        ExtractedFieldType.US_EIN -> Icons.Filled.HealthAndSafety
+        ExtractedFieldType.FR_SIREN, ExtractedFieldType.FR_SIRET,
+        ExtractedFieldType.FR_SPI -> Icons.Filled.Business
+        ExtractedFieldType.PT_CC -> Icons.Filled.CreditCard
     }
 
 /**
@@ -1179,7 +1200,7 @@ private fun ocrFieldIcon(category: OcrFields.Category): androidx.compose.ui.grap
  */
 @Composable
 private fun OcrFieldChip(
-    field: OcrFields.Field?,
+    field: ExtractedField?,
     label: String,
     copied: Boolean,
     onClick: () -> Unit
@@ -1206,7 +1227,7 @@ private fun OcrFieldChip(
                 )
             } else if (field != null) {
                 Icon(
-                    ocrFieldIcon(field.category),
+                    ocrFieldIcon(field.type),
                     contentDescription = null,
                     modifier = Modifier.size(20.dp)
                 )
@@ -1227,7 +1248,7 @@ private fun OcrFieldChip(
                 )
                 if (field != null) {
                     Text(
-                        OcrFields.shortDisplay(field),
+                        field.displayValue,
                         style = MaterialTheme.typography.bodyMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -1253,22 +1274,19 @@ private fun OcrFieldChip(
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 private fun OcrFieldsSheet(
-    fields: List<OcrFields.Field>,
+    fields: List<ExtractedField>,
     onDismiss: () -> Unit,
-    onCopyField: (OcrFields.Field) -> Unit,
+    onCopyField: (ExtractedField) -> Unit,
     onShowRawText: () -> Unit,
-    fieldLabel: (OcrFields.Category) -> String
+    fieldLabel: (ExtractedFieldType) -> String
 ) {
     // skipPartiallyExpanded: il foglio si apre quasi a tutto schermo
     // cosi' l'elenco (weight 1f) e' scorrevole e il bottone testo
     // grezzo resta sempre visibile, senza righe tagliate sotto la
     // barra di sistema.
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val grouped = OcrFields.Category.values()
-        .mapNotNull { category ->
-            fields.filter { it.category == category }.takeIf { it.isNotEmpty() }
-                ?.let { category to it }
-        }
+    // Raggruppamento per tipo, nell'ordine di priorita' dei risultati.
+    val grouped = fields.groupBy { it.type }.entries.toList()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState
@@ -1291,16 +1309,16 @@ private fun OcrFieldsSheet(
                     .weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                grouped.forEach { (category, categoryFields) ->
-                    item(key = "header-$category") {
+                grouped.forEach { (type, typeFields) ->
+                    item(key = "header-$type") {
                         Text(
-                            fieldLabel(category),
+                            fieldLabel(type),
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.padding(top = 12.dp, bottom = 4.dp)
                         )
                     }
-                    items(categoryFields, key = { it.id }) { field ->
+                    items(typeFields, key = { it.id }) { field ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
@@ -1309,7 +1327,7 @@ private fun OcrFieldsSheet(
                                 .padding(end = 4.dp)
                         ) {
                             Icon(
-                                ocrFieldIcon(category),
+                                ocrFieldIcon(type),
                                 contentDescription = null,
                                 modifier = Modifier.size(22.dp),
                                 tint = MaterialTheme.colorScheme.primary
@@ -1365,7 +1383,7 @@ private fun OcrFieldsSheet(
 @Composable
 private fun RawOcrDialog(
     text: String,
-    fields: List<OcrFields.Field>,
+    fields: List<ExtractedField>,
     onDismiss: () -> Unit,
     onCopyFullText: () -> Unit
 ) {

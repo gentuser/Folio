@@ -8,6 +8,7 @@ import io.github.gentuser.folio.R
 import io.github.gentuser.folio.data.model.IdDocumentType
 import io.github.gentuser.folio.data.model.PageFilter
 import io.github.gentuser.folio.data.model.PageFormat
+import io.github.gentuser.folio.ocr.extractor.ExtractedFieldType
 
 /**
  * Risorsa plurale localizzata, via [android.content.res.Resources.getQuantityString]
@@ -26,6 +27,37 @@ fun pluralStringResource(@androidx.annotation.PluralsRes id: Int, quantity: Int,
     return remember(id, quantity, *formatArgs) {
         resources.getQuantityString(id, quantity, *formatArgs)
     }
+}
+
+/** Etichetta localizzata del tipo di campo estratto dall'OCR. */
+fun ExtractedFieldType.labelRes(): Int = when (this) {
+    ExtractedFieldType.AMOUNT -> R.string.ocr_extracted_amount
+    ExtractedFieldType.DATE -> R.string.ocr_extracted_date
+    ExtractedFieldType.IBAN -> R.string.ocr_extracted_iban
+    ExtractedFieldType.BIC -> R.string.ocr_extracted_bic
+    ExtractedFieldType.EMAIL -> R.string.ocr_extracted_email
+    ExtractedFieldType.PHONE -> R.string.ocr_extracted_phone
+    ExtractedFieldType.INVOICE_NUMBER -> R.string.ocr_extracted_invoice_number
+    ExtractedFieldType.IT_TAX_CODE -> R.string.ocr_extracted_it_tax_code
+    ExtractedFieldType.IT_VAT -> R.string.ocr_extracted_it_vat
+    ExtractedFieldType.IT_HEALTH_CARD -> R.string.ocr_extracted_it_health_card
+    ExtractedFieldType.FR_NIR -> R.string.ocr_extracted_fr_nir
+    ExtractedFieldType.FR_SIREN -> R.string.ocr_extracted_fr_siren
+    ExtractedFieldType.FR_SIRET -> R.string.ocr_extracted_fr_siret
+    ExtractedFieldType.FR_SPI -> R.string.ocr_extracted_fr_spi
+    ExtractedFieldType.ES_DNI -> R.string.ocr_extracted_es_dni
+    ExtractedFieldType.ES_NIE -> R.string.ocr_extracted_es_nie
+    ExtractedFieldType.ES_NIF_CIF -> R.string.ocr_extracted_es_nif_cif
+    ExtractedFieldType.ES_NUSS -> R.string.ocr_extracted_es_nuss
+    ExtractedFieldType.PT_NIF -> R.string.ocr_extracted_pt_nif
+    ExtractedFieldType.PT_NISS -> R.string.ocr_extracted_pt_niss
+    ExtractedFieldType.PT_CC -> R.string.ocr_extracted_pt_cc
+    ExtractedFieldType.UK_NINO -> R.string.ocr_extracted_uk_nino
+    ExtractedFieldType.UK_UTR -> R.string.ocr_extracted_uk_utr
+    ExtractedFieldType.US_SSN -> R.string.ocr_extracted_us_ssn
+    ExtractedFieldType.US_EIN -> R.string.ocr_extracted_us_ein
+    ExtractedFieldType.DE_STEUER_ID -> R.string.ocr_extracted_de_steuer_id
+    ExtractedFieldType.DE_RV_NUMBER -> R.string.ocr_extracted_de_rv_number
 }
 
 /** Etichetta localizzata del filtro (fallback italiano in [PageFilter.label]). */
