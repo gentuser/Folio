@@ -39,7 +39,9 @@ data class HomeUiState(
     val isExporting: Boolean = false,
     val statusMessage: String? = null,
     /** Id dei documenti selezionati in modalita' selezione multipla. */
-    val selectedIds: Set<Long> = emptySet()
+    val selectedIds: Set<Long> = emptySet(),
+    /** Aree bloccate con biometria/PIN: apertura protetta in HomeScreen. */
+    val lockedWorkspaces: Set<String> = emptySet()
 )
 
 class HomeViewModel(
@@ -65,11 +67,18 @@ class HomeViewModel(
     private val exportingFlow = MutableStateFlow(false)
     private val statusFlow = MutableStateFlow<String?>(null)
     private val selectionFlow = MutableStateFlow<Set<Long>>(emptySet())
+    private val lockedWorkspacesFlow = MutableStateFlow<Set<String>>(emptySet())
     private val allDocuments = repository.observeAllDocuments()
     // Fonte di verita': tabella `workspaces` (sincronizzata con Impostazioni).
     private val workspacesFlow = repository.observeWorkspaces()
 
     init {
+        // Aree bloccate: ricaricate a ogni apertura della Home (i toggle
+        // in Impostazioni possono essere cambiati mentre siamo in back stack).
+        viewModelScope.launch {
+            runCatching { repository.getLockedWorkspaceNames() }
+                .onSuccess { lockedWorkspacesFlow.value = it }
+        }
         // Controllo di sicurezza all'avvio: niente card fantasma a 0 pagine.
         viewModelScope.launch { runCatching { repository.deleteOrphanDocuments() } }
         viewModelScope.launch { runCatching { repository.ensureDefaultWorkspaces() } }
@@ -91,7 +100,7 @@ class HomeViewModel(
     @Suppress("UNCHECKED_CAST")
     val uiState: StateFlow<HomeUiState> = combine(
         allDocuments, queryFlow, folderFlow, sortFlow, exportingFlow, statusFlow,
-        workspacesFlow, selectionFlow
+        workspacesFlow, selectionFlow, lockedWorkspacesFlow
     ) { args ->
         val documents = args[0] as List<DocumentEntity>
         val query = args[1] as String
@@ -101,6 +110,7 @@ class HomeViewModel(
         val status = args[5] as String?
         val dbWorkspaces = args[6] as List<String>
         val selected = args[7] as Set<Long>
+        val lockedWorkspaces = args[8] as Set<String>
         val filtered = documents
             .filter { folder == FOLDER_ALL || it.folder == folder || it.workspace == folder }
             .filter {
@@ -121,7 +131,8 @@ class HomeViewModel(
             statusMessage = status,
             // Pruna la selezione dagli id che non esistono piu' (es. dopo
             // un'eliminazione), cosi' il contatore resta sempre coerente.
-            selectedIds = selected.intersect(documents.map { it.id }.toSet())
+            selectedIds = selected.intersect(documents.map { it.id }.toSet()),
+            lockedWorkspaces = lockedWorkspaces
         )
     }.stateIn(
         scope = viewModelScope,
@@ -147,6 +158,14 @@ class HomeViewModel(
     fun onFolderSelected(folder: String) {
         folderFlow.value = folder
         statusFlow.value = null
+    }
+
+    /** Ricarica le aree bloccate (es. dopo un ritorno da Impostazioni). */
+    fun refreshLockedWorkspaces() {
+        viewModelScope.launch {
+            runCatching { repository.getLockedWorkspaceNames() }
+                .onSuccess { lockedWorkspacesFlow.value = it }
+        }
     }
 
     fun onSortSelected(order: DocumentSortOrder) {

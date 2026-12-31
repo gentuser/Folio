@@ -11,7 +11,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageProxy
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.core.TorchState
@@ -56,7 +58,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.TextButton
@@ -92,6 +96,8 @@ import io.github.gentuser.folio.R
 import io.github.gentuser.folio.data.model.IdDocumentType
 import io.github.gentuser.folio.data.model.PageFormat
 import io.github.gentuser.folio.data.model.ScanGeometry
+import io.github.gentuser.folio.domain.AppLock
+import io.github.gentuser.folio.domain.AutoCaptureDetector
 import io.github.gentuser.folio.domain.DocumentComposer
 import io.github.gentuser.folio.domain.ImageProcessor
 import kotlinx.coroutines.Dispatchers
@@ -240,6 +246,18 @@ private fun CameraScreenContent(
     val selectedIdType = idCardType ?: IdDocumentType.GENERALE
     val frontBackMode = selectedIdType != IdDocumentType.GENERALE
     val isFlashOn by viewModel.isFlashOn.collectAsState()
+    // Auto-scatto: attivo di default (preferenza), solo modalita' Documento.
+    var autoCaptureEnabled by remember {
+        mutableStateOf(AppLock.isAutoCaptureEnabled(context))
+    }
+    var autoStatus by remember { mutableStateOf(AutoCaptureDetector.Status.IDLE) }
+    var autoProgress by remember { mutableStateOf(0f) }
+    val autoDetector = remember { AutoCaptureDetector() }
+    LaunchedEffect(frontBackMode, isSignatureCapture, autoCaptureEnabled) {
+        autoDetector.reset()
+        autoStatus = AutoCaptureDetector.Status.IDLE
+        autoProgress = 0f
+    }
     // Preset cornice guida in modalita' Documento: A4 Vert. di default.
     var guideFormat by remember { mutableStateOf(io.github.gentuser.folio.data.model.PageFormat.A4_PORTRAIT) }
 
@@ -298,9 +316,29 @@ private fun CameraScreenContent(
     val cameraExecutor: ExecutorService = remember {
         Executors.newSingleThreadExecutor()
     }
-    DisposableEffect(Unit) { onDispose { cameraExecutor.shutdown() } }
+    val analysisExecutor: ExecutorService = remember {
+        Executors.newSingleThreadExecutor()
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            cameraExecutor.shutdown()
+            analysisExecutor.shutdown()
+        }
+    }
+    // Lettura corrente dei toggle da dentro l'analyzer (thread separato).
+    val autoCaptureEnabledState = androidx.compose.runtime.rememberUpdatedState(autoCaptureEnabled)
+    val frontBackModeState = androidx.compose.runtime.rememberUpdatedState(frontBackMode)
+    val signatureCaptureState = androidx.compose.runtime.rememberUpdatedState(isSignatureCapture)
 
-    val takePicture: () -> Unit = {
+    val isCapturing = remember { mutableStateOf(false) }
+    val takePicture: () -> Unit = takePicture@ {
+        // Un solo scatto alla volta (manuale o automatico): il secondo
+        // tocco / il secondo trigger durante lo scatto viene ignorato.
+        if (isCapturing.value) return@takePicture
+        isCapturing.value = true
+        autoDetector.reset()
+        autoStatus = AutoCaptureDetector.Status.IDLE
+        autoProgress = 0f
         val file = repository.newPendingFile("jpg")
         val options = ImageCapture.OutputFileOptions.Builder(file).build()
         imageCapture.takePicture(
@@ -308,6 +346,7 @@ private fun CameraScreenContent(
             ContextCompat.getMainExecutor(context),
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                    isCapturing.value = false
                     if (frontBackMode) {
                         // Resta in fotocamera: riempie lo slot vuoto successivo.
                         if (idCardFrontFile == null) scanSessionViewModel.setIdCardFrontFile(file)
@@ -342,12 +381,16 @@ private fun CameraScreenContent(
                 }
 
                 override fun onError(exception: ImageCaptureException) {
+                    isCapturing.value = false
                     Log.e("CameraScreen", "Capture failed", exception)
                     errorMessage = cameraError
                 }
             }
         )
     }
+
+    // Ultima versione di takePicture per l'analyzer (thread separato).
+    val takePictureState = androidx.compose.runtime.rememberUpdatedState(takePicture)
 
     // Il flash legge il toggle corrente senza ri-binding.
     val flashState = androidx.compose.runtime.rememberUpdatedState(isFlashOn)
@@ -377,6 +420,105 @@ private fun CameraScreenContent(
         )
     }
 
+    /** Y-plane -> bitmap grigia max 480px lato lungo, orientata EXIF. */
+    fun yPlaneGrayscale(
+        image: android.media.Image,
+        rotationDegrees: Int
+    ): android.graphics.Bitmap? {
+        val plane = runCatching { image.planes[0] }.getOrNull() ?: return null
+        val width = image.width
+        val height = image.height
+        if (width <= 0 || height <= 0) return null
+        val targetW = min(width, 480)
+        val targetH = (height * targetW / width).coerceAtLeast(1)
+        val buffer = plane.buffer
+        val rowStride = plane.rowStride
+        val pixelStride = plane.pixelStride
+        val pixels = IntArray(targetW * targetH)
+        for (y in 0 until targetH) {
+            val srcY = y * height / targetH
+            val rowOffset = srcY * rowStride
+            for (x in 0 until targetW) {
+                val srcX = x * width / targetW
+                val gray = buffer.get(rowOffset + srcX * pixelStride).toInt() and 0xFF
+                pixels[y * targetW + x] = (0xFF shl 24) or (gray shl 16) or (gray shl 8) or gray
+            }
+        }
+        val bitmap = android.graphics.Bitmap.createBitmap(
+            pixels, targetW, targetH, android.graphics.Bitmap.Config.ARGB_8888
+        )
+        return if (rotationDegrees != 0) {
+            val rotated = ImageProcessor.rotateBitmap(bitmap, rotationDegrees)
+            bitmap.recycle()
+            rotated
+        } else bitmap
+    }
+
+    /** Gradiente medio orizzontale (0..255): proxy di nitidezza. */
+    fun meanGradient(bitmap: android.graphics.Bitmap): Double {
+        val pixels = IntArray(bitmap.width * bitmap.height)
+        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        var sum = 0.0
+        var count = 0
+        for (y in 0 until bitmap.height) {
+            var previous = (pixels[y * bitmap.width] ushr 16) and 0xFF
+            for (x in 1 until bitmap.width) {
+                val gray = (pixels[y * bitmap.width + x] ushr 16) and 0xFF
+                sum += kotlin.math.abs(gray - previous)
+                previous = gray
+                count++
+            }
+        }
+        return if (count == 0) 0.0 else sum / count
+    }
+
+    /**
+     * Analisi frame per l'auto-scatto: ogni ~200 ms campiona la Y-plane
+     * a max 480px, stima la nitidezza dal gradiente medio e rileva il
+     * foglio con [ImageProcessor.detectDocumentCorners] (la stessa
+     * funzione dell'editor). [AutoCaptureDetector] decide solo quando
+     * il foglio e' stabile; lo scatto avviene sul thread principale.
+     */
+    fun createAutoCaptureAnalysis(): ImageAnalysis {
+        var lastAnalysisMillis = 0L
+        return ImageAnalysis.Builder()
+            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+            .setTargetRotation(android.view.Surface.ROTATION_0)
+            .build()
+            .apply {
+                setAnalyzer(analysisExecutor) { proxy ->
+                    try {
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (now - lastAnalysisMillis < 200L) return@setAnalyzer
+                        lastAnalysisMillis = now
+                        if (!autoCaptureEnabledState.value ||
+                            frontBackModeState.value || signatureCaptureState.value
+                        ) return@setAnalyzer
+                        val image = proxy.image ?: return@setAnalyzer
+                        val gray = yPlaneGrayscale(image, proxy.imageInfo.rotationDegrees)
+                            ?: return@setAnalyzer
+                        val corners = runCatching {
+                            ImageProcessor.detectDocumentCorners(gray)
+                        }.getOrNull()
+                        val decision = autoDetector.onFrame(
+                            AutoCaptureDetector.FrameObservation(
+                                corners = corners,
+                                sharpness = meanGradient(gray),
+                                timestampMillis = now
+                            )
+                        )
+                        ContextCompat.getMainExecutor(context).execute {
+                            autoStatus = decision.status
+                            autoProgress = decision.stabilityProgress
+                            if (decision.shouldCapture) takePictureState.value()
+                        }
+                    } finally {
+                        proxy.close()
+                    }
+                }
+            }
+    }
+
     // Bind una sola volta, solo quando la PreviewView ha dimensioni reali:
     // `previewView.viewPort` (usato dal UseCaseGroup) richiede larghezza/
     // altezza > 0, quindi non si puo' bindare a freddo dentro update().
@@ -400,6 +542,7 @@ private fun CameraScreenContent(
                         .setViewPort(viewPort)
                         .addUseCase(preview)
                         .addUseCase(imageCapture)
+                        .addUseCase(createAutoCaptureAnalysis())
                         .build()
                 )
                 hasFlashUnit = runCatching { camera?.cameraInfo?.hasFlashUnit() == true }
@@ -683,6 +826,52 @@ private fun CameraScreenContent(
                                 label = { Text(stringResource(resId)) }
                             )
                         }
+                    }
+                }
+                // Auto-scatto (solo modalita' Documento): scatto quando il
+                // foglio e' stabile; banner di stato mentre si valuta.
+                if (!frontBackMode && !isSignatureCapture) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp)
+                    ) {
+                        Switch(
+                            checked = autoCaptureEnabled,
+                            onCheckedChange = { enabled ->
+                                autoCaptureEnabled = enabled
+                                AppLock.setAutoCaptureEnabled(context, enabled)
+                                autoDetector.reset()
+                            }
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            stringResource(R.string.auto_capture),
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        when (autoStatus) {
+                            AutoCaptureDetector.Status.DETECTING -> Text(
+                                stringResource(R.string.auto_capture_detecting),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            AutoCaptureDetector.Status.STABLE -> Text(
+                                stringResource(R.string.auto_capture_ready),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            else -> {}
+                        }
+                    }
+                    if (autoStatus == AutoCaptureDetector.Status.STABLE) {
+                        LinearProgressIndicator(
+                            progress = { autoProgress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 12.dp)
+                        )
                     }
                 }
                 // Formati fronte/retro con dimensioni reali e ratio esatto.

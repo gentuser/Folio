@@ -12,6 +12,10 @@ class FolioApplication : Application() {
         const val PREF_LANGUAGE = "language"
         /** Hint gesture 2 dita della firma mostrato gia' una volta. */
         const val PREF_SIGNATURE_GESTURE_HINT = "has_shown_signature_gesture_hint"
+        /** Blocco app all'avvio (biometria / PIN via BiometricPrompt). */
+        const val PREF_APP_LOCK_ENABLED = "app_lock_enabled"
+        /** Auto-scatto in fotocamera quando il foglio e' fermo e inquadrato. */
+        const val PREF_AUTO_CAPTURE = "auto_capture_enabled"
 
         /**
          * Applica la lingua scelta in Impostazioni (tag BCP 47, "" =

@@ -83,6 +83,8 @@ data class WorkspaceEntity(
     val displayName: String,
     /** Nome sicuro della cartella in `filesDir/workspaces/<folderName>/`. */
     val folderName: String,
+    /** True se l'apertura dell'area richiede biometria / PIN (BiometricPrompt). */
+    val isLocked: Boolean = false,
     val createdAt: Long = System.currentTimeMillis()
 )
 

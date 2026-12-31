@@ -128,6 +128,8 @@ import kotlin.math.roundToInt
 import io.github.gentuser.folio.data.local.DocumentEntity
 import io.github.gentuser.folio.data.model.WorkspaceNameValidator
 import io.github.gentuser.folio.data.repository.DocumentRepository
+import io.github.gentuser.folio.domain.AppLockSession
+import io.github.gentuser.folio.ui.components.BiometricUnlockDialog
 import io.github.gentuser.folio.ui.components.DocumentThumbnail
 import io.github.gentuser.folio.ui.components.WorkspaceNameDialog
 import io.github.gentuser.folio.ui.components.formatDate
@@ -176,6 +178,12 @@ internal fun hoveredWorkspaceFor(
         ?: bounds.entries.firstOrNull {
             it.value.expandedBy(horizontalSlopPx, verticalSlopPx).contains(position)
         }?.key
+
+/** Azione rimandata finche' l'area bloccata non viene sbloccata con biometria/PIN. */
+private sealed interface LockedGate {
+    data class Folder(val workspace: String) : LockedGate
+    data class Document(val documentId: Long, val edit: Boolean) : LockedGate
+}
 
 private class HomeDragState {
     var draggingId by mutableStateOf<Long?>(null)
@@ -266,6 +274,42 @@ fun HomeScreen(
     var renameWorkspaceTarget by remember { mutableStateOf<String?>(null) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var pendingSaveDocument by remember { mutableStateOf<DocumentEntity?>(null) }
+    var lockedGate by remember { mutableStateOf<LockedGate?>(null) }
+
+    // Aree bloccate ricaricate a ogni ripresa (es. ritorno da Impostazioni,
+    // dove i toggle possono essere cambiati).
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshLockedWorkspaces()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    fun isLockedWorkspace(name: String): Boolean =
+        name != HomeViewModel.FOLDER_ALL &&
+            uiState.lockedWorkspaces.any { it.equals(name, ignoreCase = true) } &&
+            !AppLockSession.isWorkspaceUnlocked(name)
+
+    fun openFolder(folder: String) {
+        if (isLockedWorkspace(folder)) lockedGate = LockedGate.Folder(folder)
+        else viewModel.onFolderSelected(folder)
+    }
+
+    fun openDocument(id: Long, edit: Boolean) {
+        val document = uiState.documents.firstOrNull { it.id == id }
+        val workspace = document?.workspace?.takeIf { it.isNotBlank() } ?: document?.folder
+        if (workspace != null && isLockedWorkspace(workspace)) {
+            lockedGate = LockedGate.Document(id, edit)
+        } else if (edit) {
+            onDocumentEdit(id)
+        } else {
+            onDocumentClick(id)
+        }
+    }
 
     val saveToPhoneLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/pdf")
@@ -509,7 +553,7 @@ fun HomeScreen(
                     )) {
                     FilterChip(
                         selected = uiState.selectedFolder == folder || isHovered,
-                        onClick = { viewModel.onFolderSelected(folder) },
+                        onClick = { openFolder(folder) },
                         label = { Text(workspaceDisplayName(folder)) },
                         colors = if (isHovered) {
                             FilterChipDefaults.filterChipColors(
@@ -590,8 +634,8 @@ fun HomeScreen(
                             isSelectionMode = selectionMode,
                             isSelected = document.id in uiState.selectedIds,
                             onToggleSelection = { viewModel.toggleSelection(document.id) },
-                            onClick = { onDocumentClick(document.id) },
-                            onEdit = { onDocumentEdit(document.id) },
+                            onClick = { openDocument(document.id, edit = false) },
+                            onEdit = { openDocument(document.id, edit = true) },
                             onRename = { documentToRename = document },
                             onDelete = { documentToDelete = document },
                             onExport = { viewModel.exportAndShare(document) },
@@ -876,6 +920,31 @@ stringResource(R.string.delete_selected_message)
                 renameWorkspaceTarget = null
                 viewModel.renameWorkspaceByDisplayName(oldName, newName)
             }
+        )
+    }
+
+    // Area bloccata: sblocco biometria/PIN prima di mostrare documenti.
+    lockedGate?.let { gate ->
+        val workspace = when (gate) {
+            is LockedGate.Folder -> gate.workspace
+            is LockedGate.Document -> uiState.documents.firstOrNull { it.id == gate.documentId }
+                ?.workspace?.takeIf { it.isNotBlank() }
+                ?: uiState.documents.firstOrNull { it.id == gate.documentId }?.folder
+                ?: HomeViewModel.FOLDER_ALL
+        }
+        BiometricUnlockDialog(
+            visible = true,
+            title = stringResource(R.string.unlock_workspace, workspaceDisplayName(workspace)),
+            onSuccess = {
+                AppLockSession.unlockWorkspace(workspace)
+                lockedGate = null
+                when (gate) {
+                    is LockedGate.Folder -> viewModel.onFolderSelected(gate.workspace)
+                    is LockedGate.Document ->
+                        if (gate.edit) onDocumentEdit(gate.documentId) else onDocumentClick(gate.documentId)
+                }
+            },
+            onDismiss = { lockedGate = null }
         )
     }
 }

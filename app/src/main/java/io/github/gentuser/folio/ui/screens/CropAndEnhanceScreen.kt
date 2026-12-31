@@ -132,8 +132,13 @@ fun CropAndEnhanceScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val workspaces by viewModel.workspaces.collectAsState()
+    val ocrSuggestedFileName by viewModel.ocrSuggestedFileName.collectAsState()
     val pendingPages by scanSessionViewModel.pendingPages.collectAsState()
     var showSaveDialog by remember { mutableStateOf(false) }
+    // Al dialog di salvataggio: OCR della pagina per il nome suggerito.
+    LaunchedEffect(showSaveDialog) {
+        if (showSaveDialog) viewModel.suggestFileNameFromOcr()
+    }
     var showTextDialog by remember { mutableStateOf(false) }
     var textDraft by remember { mutableStateOf("") }
     var textColorDraft by remember { mutableStateOf(android.graphics.Color.BLACK) }
@@ -927,6 +932,7 @@ fun CropAndEnhanceScreen(
         SavePdfDialog(
             pendingPageCount = pendingPages.size,
             workspaces = workspaces,
+            ocrSuggestedFileName = ocrSuggestedFileName,
             onDismiss = { showSaveDialog = false },
             onConfirm = { fileName, destination, uri, workspace, tags, quality, password ->
                 showSaveDialog = false
@@ -966,6 +972,7 @@ internal fun sanitizedPdfFileName(raw: String, defaultName: String): String {
 fun SavePdfDialog(
     pendingPageCount: Int,
     workspaces: List<String>,
+    ocrSuggestedFileName: String? = null,
     onDismiss: () -> Unit,
     onConfirm: (
         fileName: String,
@@ -985,6 +992,20 @@ fun SavePdfDialog(
                 selection = TextRange(0, (defaultName.length - 4).coerceAtLeast(0))
             )
         )
+    }
+    // Suggerimento OCR: applicato solo finche' l'utente non ha toccato
+    // il campo (altrimenti si sovrascriverebbe la sua scelta).
+    var fileNameEdited by remember { mutableStateOf(false) }
+    var suggestionApplied by remember { mutableStateOf(false) }
+    LaunchedEffect(ocrSuggestedFileName) {
+        val suggested = ocrSuggestedFileName
+        if (suggested != null && !fileNameEdited && fileName.text == defaultName) {
+            fileName = TextFieldValue(
+                text = suggested,
+                selection = TextRange(0, (suggested.length - 4).coerceAtLeast(0))
+            )
+            suggestionApplied = true
+        }
     }
     var destination by remember { mutableStateOf(SaveDestination.APP_ARCHIVE) }
     var quality by remember { mutableStateOf(PdfQuality.MEDIUM) }
@@ -1029,8 +1050,13 @@ fun SavePdfDialog(
                 )
                 OutlinedTextField(
                     value = fileName,
-                    onValueChange = { fileName = it },
+                    onValueChange = { fileName = it; fileNameEdited = true },
                     label = { Text(stringResource(R.string.file_name)) },
+                    supportingText = {
+                        if (suggestionApplied) {
+                            Text(stringResource(R.string.ocr_suggestion))
+                        }
+                    },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth(),

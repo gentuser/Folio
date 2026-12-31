@@ -33,6 +33,11 @@ ZXing Core — no ML Kit, no Play Services, no Firebase, no analytics.
 - **Add a page** to an existing document from the document grid: the
   camera opens directly, and **Save** appends the page to the document
   immediately — no PDF name, workspace, or tag prompt.
+- **Auto-capture** (document mode, toggleable): `ImageAnalysis` detects
+  the sheet with the same corner detection as the editor and captures
+  only after ~700 ms of stability (corners within 1.2 %, sufficient
+  area and sharpness), with a status banner and progress indicator.
+  Falls back to the manual shutter at any time.
 - **Gallery import** of photos into the crop editor.
 
 ### Crop and enhance
@@ -160,6 +165,10 @@ ZXing Core — no ML Kit, no Play Services, no Firebase, no analytics.
   falls back to the default), quality, destination (app archive or a
   user-chosen folder via SAF `CreateDocument`), workspace chips plus
   "New workspace", multi-select tags, and optional password.
+- **Smart OCR file names**: opening the save dialog runs OCR on the
+  page and suggests `<Category>_<date>.pdf` from the recognised
+  document type (e.g. `Ricevute_2026-12-31.pdf`, localised in six
+  languages), only until the user edits the field.
 - **Invisible OCR text layer**: recognized text is embedded as
   non-printing text aligned with the embedded JPEG, making the PDF
   searchable while visually identical.
@@ -212,6 +221,10 @@ ZXing Core — no ML Kit, no Play Services, no Firebase, no analytics.
   state.
 - Settings shows, per workspace, the display name, exact disk path,
   document count, total size, and a **Copy path** action.
+- **Per-workspace lock**: a workspace can require fingerprint or
+  device PIN (BiometricPrompt) before its documents are listed or
+  opened. The whole app can also be locked on start and after
+  30 s in background.
 
 ### Settings
 
@@ -236,10 +249,17 @@ ZXing Core — no ML Kit, no Play Services, no Firebase, no analytics.
 - Saved images and PDFs live only in app-internal `filesDir`
   (`workspaces/<folder>/<documentId>/`); `cacheDir` holds only unsaved
   session temporary files. Paths are stored relative to `filesDir`.
-- Room database `docuflow.db` (version 5) with explicit,
+- Room database `docuflow.db` (version 6) with explicit,
   non-destructive migrations only — no `fallbackToDestructiveMigration`.
   `android:allowBackup="false"` (le scansioni, anche documenti
   d'identità, non devono finire nel backup cloud del telefono).
+- **Encrypted local backup** (`.folio`): workspaces, documents,
+  pages and files are exported as JSON + files in a ZIP, then
+  encrypted with AES-256-GCM (PBKDF2-HMAC-SHA256, 310 000
+  iterations) under a user password via SAF. Restore reassigns
+  document/page ids and rewrites file paths, so importing into a
+  non-empty archive never overwrites existing rows. The password is
+  never stored.
 
 ## Tech stack
 
@@ -284,7 +304,7 @@ Google Play Services, ML Kit, or Firebase dependencies anywhere.
 
 | Library | Coordinate | Scope |
 | --- | --- | --- |
-| JUnit 4 | `junit:junit:4.13.2` | Unit tests (171 tests) |
+| JUnit 4 | `junit:junit:4.13.2` | Unit tests (197 tests) |
 | Kotlinx Coroutines Test | `org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0` | Unit tests |
 | AndroidX Test JUnit / Espresso | `androidx.test.ext:junit:1.3.0`, `androidx.test.espresso:espresso-core:3.7.0` | Instrumented tests |
 | Compose UI Test JUnit4 | `androidx.compose.ui:ui-test-junit4` | Instrumented UI tests |
@@ -311,7 +331,7 @@ Google Play Services, ML Kit, or Firebase dependencies anywhere.
 ```bash
 ./gradlew assembleDebug          # debug APK
 ./gradlew installDebug           # build and install on a connected device
-./gradlew testDebugUnitTest      # JVM unit tests (171 tests)
+./gradlew testDebugUnitTest      # JVM unit tests (197 tests)
 ./gradlew connectedDebugAndroidTest   # on-device tests (OCR / barcode)
 ```
 

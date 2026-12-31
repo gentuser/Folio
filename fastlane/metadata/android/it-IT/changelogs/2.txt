@@ -1,0 +1,1 @@
+Auto-scatto quando il foglio è fermo e ben inquadrato; nomi file intelligenti da OCR (es. Ricevute_2026-12-31.pdf); blocco app e per area di lavoro con impronta o PIN; backup cifrato locale .folio con esportazione e ripristino.

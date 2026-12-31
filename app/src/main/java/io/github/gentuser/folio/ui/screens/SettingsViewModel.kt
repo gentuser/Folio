@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import io.github.gentuser.folio.data.repository.DocumentRepository
+import io.github.gentuser.folio.domain.BackupManager
 import io.github.gentuser.folio.domain.ImportManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -177,6 +178,62 @@ class SettingsViewModel(
                     hasSignature = !deleted,
                     statusMessage = if (deleted) application.getString(R.string.signature_deleted) else application.getString(R.string.signature_delete_failed)
                 )
+            }
+        }
+    }
+
+    /** Blocca/sblocca un'area con biometria/PIN (persistito in Room v6). */
+    fun setWorkspaceLocked(workspaceId: Long, locked: Boolean) {
+        viewModelScope.launch {
+            runCatching { repository.setWorkspaceLockedById(workspaceId, locked) }
+            refresh()
+        }
+    }
+
+    /** Esporta il backup cifrato `.folio` nella destinazione SAF scelta. */
+    fun exportBackup(uri: Uri, password: String) {
+        viewModelScope.launch {
+            val ok = runCatching {
+                withContext(Dispatchers.IO) {
+                    application.contentResolver.openOutputStream(uri)?.use { out ->
+                        BackupManager(repository, application).exportBackup(password, out)
+                    } ?: error("no output stream")
+                }
+            }.isSuccess
+            _uiState.update {
+                it.copy(
+                    statusMessage = application.getString(
+                        if (ok) R.string.backup_export_success else R.string.backup_export_failed
+                    )
+                )
+            }
+        }
+    }
+
+    /** Ripristina il backup cifrato `.folio` scelto con la password data. */
+    fun importBackup(uri: Uri, password: String) {
+        viewModelScope.launch {
+            val summary = runCatching {
+                withContext(Dispatchers.IO) {
+                    application.contentResolver.openInputStream(uri)?.use { input ->
+                        BackupManager(repository, application).importBackup(input, password)
+                    } ?: error("no input stream")
+                }
+            }.getOrNull()
+            if (summary != null) {
+                refresh(keepStatus = true)
+                _uiState.update {
+                    it.copy(
+                        statusMessage = application.getString(
+                            R.string.backup_import_success,
+                            summary.documents, summary.pages
+                        )
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(statusMessage = application.getString(R.string.backup_import_failed))
+                }
             }
         }
     }

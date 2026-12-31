@@ -99,6 +99,40 @@ class DocumentRepository(
 
     suspend fun getPages(documentId: Long): List<PageEntity> = dao.getPages(documentId)
 
+    /** Tutte le righe pagine (backup). */
+    suspend fun getAllPages(): List<PageEntity> = dao.getAllPages()
+
+    /** Tutte le aree dalla tabella `workspaces` (backup / statistiche), default inclusi. */
+    suspend fun getAllWorkspaceEntities(): List<WorkspaceEntity> {
+        ensureDefaultWorkspaces()
+        return workspaceDao.getAll()
+    }
+
+    /** Nomi delle aree bloccate con biometria/PIN. */
+    suspend fun getLockedWorkspaceNames(): Set<String> =
+        workspaceDao.getLockedDisplayNames().toSet()
+
+    suspend fun setWorkspaceLockedById(workspaceId: Long, locked: Boolean) {
+        workspaceDao.setLocked(workspaceId, locked)
+    }
+
+    suspend fun setWorkspaceLockedByName(displayName: String, locked: Boolean) {
+        workspaceDao.getByDisplayName(displayName.trim())?.let {
+            workspaceDao.setLocked(it.id, locked)
+        }
+    }
+
+    /** Ripristina un'area dal backup: inserimento ignorato se il nome esiste gia'. */
+    suspend fun restoreWorkspace(workspace: WorkspaceEntity) {
+        workspaceDao.insert(workspace.copy(id = 0))
+    }
+
+    /** Ripristina documento + pagine dal backup (id gia' risolti dal chiamante). */
+    suspend fun restoreDocument(document: DocumentEntity, pages: List<PageEntity>) {
+        dao.insertDocument(document)
+        if (pages.isNotEmpty()) dao.insertPages(pages)
+    }
+
     // --- Documenti -------------------------------------------------------
 
     suspend fun createDocument(
@@ -898,7 +932,8 @@ class DocumentRepository(
         val folderName: String = name,
         val documentCount: Int,
         val totalSizeBytes: Long,
-        val directoryPath: String
+        val directoryPath: String,
+        val isLocked: Boolean = false
     )
 
     /**
@@ -917,7 +952,8 @@ class DocumentRepository(
                 folderName = entity.folderName,
                 documentCount = dao.countDocumentsByWorkspace(entity.displayName),
                 totalSizeBytes = dao.sumSizeByWorkspace(entity.displayName),
-                directoryPath = dir.absolutePath
+                directoryPath = dir.absolutePath,
+                isLocked = entity.isLocked
             )
         }
     }

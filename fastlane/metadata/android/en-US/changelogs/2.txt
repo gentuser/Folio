@@ -1,0 +1,1 @@
+Auto-capture when the sheet is steady and well framed; smart OCR-based file names (e.g. Receipts_2026-12-31.pdf); app and per-workspace lock with fingerprint or device PIN; encrypted local .folio backup and restore.

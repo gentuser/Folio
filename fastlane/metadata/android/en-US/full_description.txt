@@ -2,9 +2,13 @@ Folio is an open-source, ad-free Android document scanner, PDF editor, and digit
 
 Key features:
 • Multi-page document scanning and flexible import (gallery, PDF, or folder)
+• Auto-capture: takes the shot automatically when the sheet is steady and well framed, reducing blurry photos
+• Smart file names suggested from OCR, e.g. Receipts_2026-12-31.pdf instead of a generic folio-… name
 • Persistent digital signature with real alpha transparency on Original, Grayscale, and B&W filters
 • Precise signature placement using 1-finger drag and 2-finger pinch/rotate gestures
 • Permanent flattening into images and multi-page PDFs with unlimited re-signing sessions
 • Page cropping, image enhancement filters, and custom text overlays
+• App and per-workspace lock with fingerprint or device PIN (BiometricPrompt)
+• Encrypted local backup (.folio, password-protected) to move the whole archive to another phone — cloud backup stays disabled
 • Built-in multi-language support (English, Italian, French, Spanish, Portuguese, German)
-• Privacy-friendly: completely offline, no ads, no tracking
+• Privacy-friendly: completely offline, no ads, no tracking, no account

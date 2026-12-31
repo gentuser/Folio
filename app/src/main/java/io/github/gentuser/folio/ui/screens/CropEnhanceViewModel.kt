@@ -20,8 +20,10 @@ import io.github.gentuser.folio.data.model.PageFormat
 import io.github.gentuser.folio.data.model.ScanCorner
 import io.github.gentuser.folio.data.model.ScanGeometry
 import io.github.gentuser.folio.data.repository.DocumentRepository
+import io.github.gentuser.folio.FolioApplication
 import io.github.gentuser.folio.domain.ImageProcessor
 import io.github.gentuser.folio.domain.OcrIndexer
+import io.github.gentuser.folio.domain.SmartFileName
 import io.github.gentuser.folio.domain.OcrManager
 import io.github.gentuser.folio.domain.OcrResult
 import io.github.gentuser.folio.domain.WatermarkRenderer
@@ -151,6 +153,36 @@ class CropEnhanceViewModel(
         io.github.gentuser.folio.data.model.WorkspaceUtils.DEFAULT_WORKSPACES
     )
     val workspaces: StateFlow<List<String>> = _workspaces.asStateFlow()
+
+    /** Nome file suggerito da OCR (`Ricevute_2026-12-31.pdf`), null finche' non calcolato. */
+    private val _ocrSuggestedFileName = MutableStateFlow<String?>(null)
+    val ocrSuggestedFileName: StateFlow<String?> = _ocrSuggestedFileName.asStateFlow()
+    private var ocrSuggestionJob: Job? = null
+
+    /**
+     * OCR sulla pagina corrente per suggerire il nome del PDF
+     * ([SmartFileName]). Best effort: senza modelli o senza testo il
+     * suggerimento resta null e il dialog mantiene il nome predefinito.
+     */
+    fun suggestFileNameFromOcr() {
+        if (isSignatureMode) return
+        ocrSuggestionJob?.cancel()
+        ocrSuggestionJob = viewModelScope.launch {
+            if (!OcrManager.hasModels()) return@launch
+            val text = runCatching {
+                OcrManager.recognizeFile(sourceFile).plainText
+            }.getOrDefault("")
+            if (text.isBlank()) return@launch
+            val savedTag = application.getSharedPreferences(
+                FolioApplication.PREFS_NAME, Context.MODE_PRIVATE
+            ).getString(FolioApplication.PREF_LANGUAGE, "") ?: ""
+            val languageTag = if (savedTag.isNotBlank()) savedTag
+                else Locale.getDefault().toLanguageTag()
+            _ocrSuggestedFileName.value = SmartFileName.suggest(
+                text, java.time.LocalDate.now(), languageTag
+            )
+        }
+    }
 
     private val _savedEvents = MutableSharedFlow<SaveResult>()
     val savedEvents: SharedFlow<SaveResult> = _savedEvents.asSharedFlow()

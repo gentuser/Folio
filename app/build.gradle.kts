@@ -14,8 +14,8 @@ android {
         applicationId = "io.github.gentuser.folio"
         minSdk = 28
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -64,6 +64,8 @@ dependencies {
     implementation(libs.androidx.camera.view)
     implementation(libs.androidx.exifinterface)
     implementation(libs.androidx.documentfile)
+    // Blocco app / workspace con biometria o PIN del dispositivo (FOSS, Apache-2.0).
+    implementation(libs.androidx.biometric)
     // OCR FOSS: Tesseract (JitPack). Nessun ML Kit / Play Services / Firebase.
     implementation(libs.tesseract4android.core)
     implementation(libs.zxing.core)

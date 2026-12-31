@@ -31,4 +31,11 @@ interface WorkspaceDao {
 
     @Query("DELETE FROM workspaces WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    /** Nome delle aree bloccate (accesso con biometria / PIN). */
+    @Query("SELECT displayName FROM workspaces WHERE isLocked = 1")
+    suspend fun getLockedDisplayNames(): List<String>
+
+    @Query("UPDATE workspaces SET isLocked = :locked WHERE id = :id")
+    suspend fun setLocked(id: Long, locked: Boolean)
 }

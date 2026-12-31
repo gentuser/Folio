@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -36,6 +37,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -59,6 +62,8 @@ import io.github.gentuser.folio.R
 import io.github.gentuser.folio.data.model.PdfQuality
 import io.github.gentuser.folio.data.model.WorkspaceNameValidator
 import io.github.gentuser.folio.data.repository.DocumentRepository
+import io.github.gentuser.folio.domain.AppLock
+import io.github.gentuser.folio.ui.components.biometricAvailable
 import io.github.gentuser.folio.ui.components.DocumentThumbnail
 import io.github.gentuser.folio.ui.components.PdfQualitySlider
 import io.github.gentuser.folio.ui.components.WorkspaceNameDialog
@@ -118,6 +123,27 @@ fun SettingsScreen(
     val signatureExportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("image/png")
     ) { uri -> if (uri != null) viewModel.exportSignature(uri) }
+    // Backup cifrato .folio: esportazione via CreateDocument, ripristino
+    // via OpenDocument (password richiesta dopo la scelta del file).
+    var showBackupExportDialog by remember { mutableStateOf(false) }
+    var showBackupImportDialog by remember { mutableStateOf(false) }
+    var pendingExportPassword by remember { mutableStateOf<String?>(null) }
+    var pendingImportUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    val backupExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        val password = pendingExportPassword
+        pendingExportPassword = null
+        if (uri != null && password != null) viewModel.exportBackup(uri, password)
+    }
+    val backupImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            pendingImportUri = uri
+            showBackupImportDialog = true
+        }
+    }
     // Firma salvata in editor: conferma e stato aggiornato.
     val signatureSaved by scanSessionViewModel.signatureSaved.collectAsState()
     LaunchedEffect(signatureSaved) {
@@ -131,6 +157,8 @@ fun SettingsScreen(
     // Qualita' PDF di default (generale, senza documento specifico):
     // lo slider mostra la stima per singola pagina.
     var pdfQuality by remember { mutableStateOf(PdfQuality.MEDIUM) }
+    // Stato Compose locale: il pref da solo non ri-compone lo Switch.
+    var appLockEnabled by remember { mutableStateOf(AppLock.isEnabled(context)) }
     var renameTarget by remember { mutableStateOf<DocumentRepository.WorkspaceStat?>(null) }
     var deleteTarget by remember { mutableStateOf<DocumentRepository.WorkspaceStat?>(null) }
     var confirmDeleteAllTarget by remember { mutableStateOf<DocumentRepository.WorkspaceStat?>(null) }
@@ -225,6 +253,74 @@ fun SettingsScreen(
                             onQualityChange = { pdfQuality = it },
                             pageCount = null
                         )
+                    }
+                }
+                // Blocco app (biometria / PIN): disponibile solo se il
+                // dispositivo ha credenziali registrate.
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text(
+                            stringResource(R.string.app_lock_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            stringResource(R.string.app_lock_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp)
+                        ) {
+                            Switch(
+                                checked = appLockEnabled,
+                                onCheckedChange = { enabled ->
+                                    appLockEnabled = enabled
+                                    AppLock.setEnabled(context, enabled)
+                                },
+                                enabled = biometricAvailable(context) || !appLockEnabled
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.app_lock_enabled))
+                        }
+                        if (!biometricAvailable(context)) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                stringResource(R.string.app_lock_unavailable),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                // Backup cifrato locale .folio (allowBackup resta false).
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text(
+                            stringResource(R.string.backup_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            stringResource(R.string.backup_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Button(
+                            onClick = { showBackupExportDialog = true },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(stringResource(R.string.backup_export)) }
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = { backupImportLauncher.launch(arrayOf("*/*")) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(stringResource(R.string.backup_import)) }
                     }
                 }
                 // Firma personale: scattata/importata qui, applicata in
@@ -431,6 +527,20 @@ fun SettingsScreen(
                                 "${pluralStringResource(R.plurals.documents_count_plural, stat.documentCount, stat.documentCount)} · ${formatFileSize(stat.totalSizeBytes)}",
                                 style = MaterialTheme.typography.bodySmall
                             )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(top = 8.dp)
+                            ) {
+                                Switch(
+                                    checked = stat.isLocked,
+                                    onCheckedChange = { locked ->
+                                        viewModel.setWorkspaceLocked(stat.id, locked)
+                                    },
+                                    enabled = biometricAvailable(context) || !stat.isLocked
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(stringResource(R.string.workspace_lock))
+                            }
                         }
                     }
                 }
@@ -668,6 +778,94 @@ stringResource(R.string.confirm_final_deletion_message, io.github.gentuser.folio
             },
             dismissButton = {
                 TextButton(onClick = { confirmDeleteAllTarget = null }) { Text(stringResource(R.string.cancel)) }
+            }
+        )
+    }
+
+    // Esportazione backup: password + conferma (minimo 6 caratteri).
+    if (showBackupExportDialog) {
+        var password by remember { mutableStateOf("") }
+        var confirm by remember { mutableStateOf("") }
+        var error by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showBackupExportDialog = false },
+            title = { Text(stringResource(R.string.backup_export)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it; error = null },
+                        label = { Text(stringResource(R.string.backup_password)) },
+                        singleLine = true,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation()
+                    )
+                    OutlinedTextField(
+                        value = confirm,
+                        onValueChange = { confirm = it; error = null },
+                        label = { Text(stringResource(R.string.backup_password_confirm)) },
+                        singleLine = true,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation()
+                    )
+                    if (error != null) {
+                        Text(error!!, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    when {
+                        password.length < 6 -> error = context.getString(R.string.backup_password_short)
+                        password != confirm -> error = context.getString(R.string.backup_password_mismatch)
+                        else -> {
+                            showBackupExportDialog = false
+                            pendingExportPassword = password
+                            backupExportLauncher.launch(
+                                "folio-backup-${java.time.LocalDate.now()}.folio"
+                            )
+                        }
+                    }
+                }) { Text(stringResource(R.string.backup_create)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBackupExportDialog = false }) { Text(stringResource(R.string.cancel)) }
+            }
+        )
+    }
+
+    // Ripristino backup: password del file scelto.
+    if (showBackupImportDialog) {
+        var password by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = {
+                showBackupImportDialog = false
+                pendingImportUri = null
+            },
+            title = { Text(stringResource(R.string.backup_import_password_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(stringResource(R.string.backup_import_password_hint))
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text(stringResource(R.string.backup_password)) },
+                        singleLine = true,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val uri = pendingImportUri
+                    showBackupImportDialog = false
+                    pendingImportUri = null
+                    if (uri != null && password.isNotBlank()) viewModel.importBackup(uri, password)
+                }) { Text(stringResource(R.string.backup_restore)) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showBackupImportDialog = false
+                    pendingImportUri = null
+                }) { Text(stringResource(R.string.cancel)) }
             }
         )
     }

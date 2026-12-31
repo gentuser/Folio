@@ -2,9 +2,13 @@ Folio è un'app Android open-source e senza pubblicità per la scansione, la mod
 
 Funzionalità principali:
 • Scansione di documenti multipagina e importazione da galleria, PDF o cartella
+• Auto-scatto: scatta in automatico quando il foglio è fermo e ben inquadrato, riducendo le foto mosse
+• Nomi file intelligenti suggeriti dall'OCR, es. Ricevute_2026-12-31.pdf invece di un generico folio-…
 • Firma digitale salvata con trasparenza reale (canale alpha) sui filtri Originale, Grigio e B/N
 • Posizionamento preciso della firma con trascinamento a 1 dito e rotazione/zoom a 2 dita
 • Fusione definitiva (flatten) su immagini e PDF multipagina, con sessioni di firma illimitate
 • Ritaglio pagine, filtri di miglioramento e aggiunta di blocchi di testo
+• Blocco app e per area di lavoro con impronta o PIN del dispositivo (BiometricPrompt)
+• Backup cifrato locale (.folio, protetto da password) per trasferire l'intero archivio su un altro telefono — il backup cloud resta disattivato
 • Supporto multilingua (Italiano, Inglese, Francese, Spagnolo, Portoghese, Tedesco)
-• Rispetto della privacy: funziona offline, nessuna pubblicità e nessun tracciamento
+• Rispetto della privacy: funziona offline, nessuna pubblicità, nessun tracciamento, nessun account
