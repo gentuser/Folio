@@ -11,6 +11,7 @@ import io.github.gentuser.folio.data.local.PageEntity
 import io.github.gentuser.folio.data.model.DocumentOrientation
 import io.github.gentuser.folio.data.model.PageFormat
 import io.github.gentuser.folio.data.model.PdfQuality
+import io.github.gentuser.folio.R
 import io.github.gentuser.folio.data.repository.DocumentRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -430,7 +431,7 @@ object PdfExporter {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(
-            Intent.createChooser(intent, "Condividi PDF")
+            Intent.createChooser(intent, context.getString(R.string.share_pdf))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         )
     }

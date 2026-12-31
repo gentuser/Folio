@@ -589,7 +589,8 @@ class CropEnhanceViewModel(
     }
 
     private fun defaultWatermarkText(): String =
-        WatermarkRenderer.defaultText(
+        application.getString(
+            R.string.watermark_default,
             java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy"))
         )
 

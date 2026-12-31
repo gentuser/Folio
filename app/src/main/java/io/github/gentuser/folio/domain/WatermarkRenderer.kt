@@ -15,8 +15,9 @@ import kotlin.math.min
  */
 object WatermarkRenderer {
 
-    /** Testo predefinito: "Copia valida solo per il <data>". */
-    fun defaultText(dateLabel: String): String = "Copia valida solo per il $dateLabel"
+    // Il testo predefinito e' localizzato in strings.xml
+    // (`watermark_default`): i chiamanti lo risolvono con
+    // stringResource / Context.getString e lo passano ad [apply].
 
     fun apply(bitmap: Bitmap, text: String, angleDegrees: Float = -30f): Bitmap {
         val trimmed = text.trim()

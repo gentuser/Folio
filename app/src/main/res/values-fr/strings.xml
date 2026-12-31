@@ -300,6 +300,10 @@
     <string name="rename_warning">Attention : renommer l\'espace de travail renommera aussi son dossier sur le disque en « %1$s ».</string>
     <string name="choose_destination">Choisissez un dossier de destination</string>
     <string name="scan_default_title">Scan</string>
+    <string name="untitled_document">Sans titre</string>
+    <string name="document_file_fallback">document</string>
+    <string name="share_pdf">Partager le PDF</string>
+    <string name="watermark_default">Copie valable uniquement pour le %1$s</string>
     <string name="scan_title_pattern">Scan dd/MM/yy HH:mm</string>
     <string name="session_unavailable">Session de numérisation indisponible</string>
     <string name="err_workspace_duplicate">Un espace de travail de ce nom existe déjà.</string>

@@ -300,6 +300,10 @@
     <string name="rename_warning">Atenção: ao renomear a área de trabalho, sua pasta no disco também será renomeada para «%1$s».</string>
     <string name="choose_destination">Escolha uma pasta de destino</string>
     <string name="scan_default_title">Digitalização</string>
+    <string name="untitled_document">Sem título</string>
+    <string name="document_file_fallback">documento</string>
+    <string name="share_pdf">Partilhar PDF</string>
+    <string name="watermark_default">Cópia válida somente para %1$s</string>
     <string name="scan_title_pattern">Digitalização dd/MM/yy HH:mm</string>
     <string name="session_unavailable">Sessão de digitalização indisponível</string>
     <string name="err_workspace_duplicate">Já existe uma área de trabalho com este nome.</string>

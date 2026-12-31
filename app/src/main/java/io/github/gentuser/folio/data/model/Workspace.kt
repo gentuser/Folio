@@ -12,8 +12,8 @@ object WorkspaceUtils {
 
     val DEFAULT_WORKSPACES = listOf("Generale", "Ricevute", "Contratti", "Note")
 
-    /** Tag suggeriti nel dialog di salvataggio. */
-    val SUGGESTED_TAGS = listOf("Fiscale", "Garanzia", "Lavoro", "Personale")
+    // I tag suggeriti nel dialog di salvataggio sono localizzati
+    // in strings.xml (suggestedTagRes in LocalizedLabels).
 
     fun normalizeWorkspace(name: String): String =
         name.trim().ifBlank { DEFAULT_WORKSPACE }

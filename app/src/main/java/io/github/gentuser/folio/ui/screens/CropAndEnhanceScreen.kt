@@ -534,7 +534,8 @@ fun CropAndEnhanceScreen(
                         Spacer(Modifier.height(8.dp))
                         OutlinedTextField(
                             value = uiState.watermarkText.ifBlank {
-                                io.github.gentuser.folio.domain.WatermarkRenderer.defaultText(
+                                stringResource(
+                                    R.string.watermark_default,
                                     java.time.LocalDate.now()
                                         .format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy"))
                                 )

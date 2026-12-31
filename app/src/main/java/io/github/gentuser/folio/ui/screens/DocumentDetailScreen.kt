@@ -521,21 +521,9 @@ fun DocumentDetailScreen(
     }
 }
 
-/**
- * Testi del dialog di conferma eliminazione pagina, in base al numero
- * totale di pagine del documento (`pages.size`): con un'unica pagina
- * l'eliminazione rimuove anche il documento padre; con piu' pagine
- * le altre restano invariate.
- */
-fun deletePageDialogTitle(pageCount: Int): String =
-    if (pageCount == 1) "Eliminare l'unica pagina?" else "Eliminare questa pagina?"
-
-fun deletePageDialogMessage(pageCount: Int, pageNumber: Int): String =
-    if (pageCount == 1) {
-        "Questa è l'unica pagina del documento. Eliminandola verrà eliminato l'intero documento."
-    } else {
-        "Eliminare la pagina $pageNumber? Le altre pagine del documento resteranno invariate."
-    }
+// Testi del dialog di conferma eliminazione pagina: localizzati in
+// strings.xml (`delete_page_title` / `delete_only_page_title` e
+// messaggi correnti), selezionati in DocumentDetailScreen.
 
 @Composable
 private fun PageGridCard(

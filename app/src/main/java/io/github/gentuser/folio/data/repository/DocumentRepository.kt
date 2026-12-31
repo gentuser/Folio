@@ -70,7 +70,7 @@ class DocumentRepository(
         ensureWorkspaceEntity(ws)
         return dao.insertDocument(
             DocumentEntity(
-                title = title.trim().ifBlank { "Senza titolo" },
+                title = title.trim().ifBlank { context.getString(R.string.untitled_document) },
                 folder = ws,
                 workspace = ws,
                 createdAt = createdAt,
@@ -145,7 +145,7 @@ class DocumentRepository(
         ensureWorkspaceEntity(ws)
         return dao.insertDocument(
             DocumentEntity(
-                title = title.trim().ifBlank { "Senza titolo" },
+                title = title.trim().ifBlank { context.getString(R.string.untitled_document) },
                 folder = ws,
                 workspace = ws,
                 tags = WorkspaceUtils.joinTags(WorkspaceUtils.parseTags(tags))
@@ -910,7 +910,7 @@ class DocumentRepository(
     /** File PDF esportato, pronto per FileProvider / Share Sheet. */
     fun exportFile(title: String): File {
         val dir = File(context.filesDir, "exports").also { it.mkdirs() }
-        val safe = title.ifBlank { "documento" }.replace(Regex("[^A-Za-z0-9 _-]"), "_")
+        val safe = title.ifBlank { context.getString(R.string.document_file_fallback) }.replace(Regex("[^A-Za-z0-9 _-]"), "_")
         return File(dir, "$safe.pdf")
     }
 

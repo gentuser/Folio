@@ -300,6 +300,10 @@
     <string name="rename_warning">Atención: al renombrar el área de trabajo, también se renombrará su carpeta en el disco a «%1$s».</string>
     <string name="choose_destination">Elija una carpeta de destino</string>
     <string name="scan_default_title">Escaneo</string>
+    <string name="untitled_document">Sin título</string>
+    <string name="document_file_fallback">documento</string>
+    <string name="share_pdf">Compartir PDF</string>
+    <string name="watermark_default">Copia válida solo para %1$s</string>
     <string name="scan_title_pattern">Escaneo dd/MM/yy HH:mm</string>
     <string name="session_unavailable">Sesión de escaneo no disponible</string>
     <string name="err_workspace_duplicate">Ya existe un área de trabajo con este nombre.</string>

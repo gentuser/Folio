@@ -38,7 +38,7 @@ object OcrIndexer {
         repository.updateOcrText(documentId, text)
         // Tag automatici da OCR, solo se l'utente non ne ha impostati.
         if (document.tags.isBlank()) {
-            val suggested = AutoTags.suggestTags(text)
+            val suggested = AutoTags.suggestTags(text, java.util.Locale.getDefault().toLanguageTag())
             if (suggested.isNotEmpty()) {
                 runCatching { repository.setDocumentTags(documentId, suggested) }
             }

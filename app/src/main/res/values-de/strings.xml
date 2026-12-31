@@ -300,6 +300,10 @@
     <string name="rename_warning">Achtung: Beim Umbenennen des Arbeitsbereichs wird auch sein Ordner auf der Festplatte in „%1$s“ umbenannt.</string>
     <string name="choose_destination">Zielordner wählen</string>
     <string name="scan_default_title">Scan</string>
+    <string name="untitled_document">Ohne Titel</string>
+    <string name="document_file_fallback">Dokument</string>
+    <string name="share_pdf">PDF teilen</string>
+    <string name="watermark_default">Kopie nur gültig für %1$s</string>
     <string name="scan_title_pattern">Scan dd/MM/yy HH:mm</string>
     <string name="session_unavailable">Scansitzung nicht verfügbar</string>
     <string name="err_workspace_duplicate">Ein Arbeitsbereich mit diesem Namen existiert bereits.</string>

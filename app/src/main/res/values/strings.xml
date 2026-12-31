@@ -300,6 +300,10 @@
     <string name="rename_warning">Warning: renaming the workspace will also rename its folder on disk to "%1$s".</string>
     <string name="choose_destination">Choose a destination folder</string>
     <string name="scan_default_title">Scan</string>
+    <string name="untitled_document">Untitled</string>
+    <string name="document_file_fallback">document</string>
+    <string name="share_pdf">Share PDF</string>
+    <string name="watermark_default">Copy valid only for %1$s</string>
     <string name="scan_title_pattern">Scan dd/MM/yy HH:mm</string>
     <string name="session_unavailable">Scan session unavailable</string>
     <string name="err_workspace_duplicate">A workspace with this name already exists.</string>
