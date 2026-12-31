@@ -5,6 +5,7 @@ package io.github.gentuser.folio.ui.screens
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -270,23 +272,16 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 8.dp)
-                        ) {
-                            Switch(
-                                checked = appLockEnabled,
-                                onCheckedChange = { enabled ->
-                                    appLockEnabled = enabled
-                                    AppLock.setEnabled(context, enabled)
-                                },
-                                enabled = biometricAvailable(context) || !appLockEnabled
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(stringResource(R.string.app_lock_enabled))
-                        }
+                        LockSwitchRow(
+                            checked = appLockEnabled,
+                            onCheckedChange = { enabled ->
+                                appLockEnabled = enabled
+                                AppLock.setEnabled(context, enabled)
+                            },
+                            enabled = biometricAvailable(context) || !appLockEnabled,
+                            label = stringResource(R.string.app_lock_enabled),
+                            modifier = Modifier.padding(top = 8.dp)
+                        )
                         if (!biometricAvailable(context)) {
                             Spacer(Modifier.height(4.dp))
                             Text(
@@ -527,20 +522,15 @@ fun SettingsScreen(
                                 "${pluralStringResource(R.plurals.documents_count_plural, stat.documentCount, stat.documentCount)} · ${formatFileSize(stat.totalSizeBytes)}",
                                 style = MaterialTheme.typography.bodySmall
                             )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
+                            LockSwitchRow(
+                                checked = stat.isLocked,
+                                onCheckedChange = { locked ->
+                                    viewModel.setWorkspaceLocked(stat.id, locked)
+                                },
+                                enabled = biometricAvailable(context) || !stat.isLocked,
+                                label = stringResource(R.string.workspace_lock),
                                 modifier = Modifier.padding(top = 8.dp)
-                            ) {
-                                Switch(
-                                    checked = stat.isLocked,
-                                    onCheckedChange = { locked ->
-                                        viewModel.setWorkspaceLocked(stat.id, locked)
-                                    },
-                                    enabled = biometricAvailable(context) || !stat.isLocked
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(stringResource(R.string.workspace_lock))
-                            }
+                            )
                         }
                     }
                 }
@@ -867,6 +857,44 @@ stringResource(R.string.confirm_final_deletion_message, io.github.gentuser.folio
                     pendingImportUri = null
                 }) { Text(stringResource(R.string.cancel)) }
             }
+        )
+    }
+}
+
+/**
+ * Riga switch per i blocchi (app / area di lavoro) con cornice
+ * visibile attorno a switch + etichetta, per distinguerla dal
+ * testo descrittivo della card.
+ */
+@Composable
+private fun LockSwitchRow(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean,
+    label: String,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .fillMaxWidth()
+            .border(
+                2.dp,
+                MaterialTheme.colorScheme.onSurfaceVariant,
+                RoundedCornerShape(12.dp)
+            )
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f)
         )
     }
 }

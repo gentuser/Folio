@@ -98,6 +98,10 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         backgroundedAtMillis = System.currentTimeMillis()
+        // App in background (blocca schermo, altra app): gli sblocchi
+        // per area di lavoro scadono subito, cosi' al ritorno serve
+        // di nuovo biometria o PIN, indipendentemente dal blocco app.
+        AppLockSession.relockWorkspaces()
     }
 
     override fun onStart() {

@@ -30,7 +30,9 @@ object AppLock {
 /**
  * Stato di sblocco della sessione corrente (solo in memoria): muore con
  * il processo, quindi riavvio o background prolungato richiamano il
- * prompt. Un'area sbloccata resta accessibile per tutta la sessione.
+ * prompt. Gli sblocchi per area di lavoro durano solo finché l'app è
+ * in primo piano: appena va in background (blocca schermo, altra app)
+ * vanno ripetuti con biometria o PIN.
  */
 object AppLockSession {
 
@@ -54,6 +56,15 @@ object AppLockSession {
 
     fun relock() {
         appUnlocked = false
+        _unlockedWorkspaces.value = emptySet()
+    }
+
+    /**
+     * Scade solo gli sblocchi per area di lavoro (chiamato a ogni
+     * uscita da primo piano): al ritorno serve biometria o PIN per
+     * riaprirle, anche se il blocco app è disattivato.
+     */
+    fun relockWorkspaces() {
         _unlockedWorkspaces.value = emptySet()
     }
 }
