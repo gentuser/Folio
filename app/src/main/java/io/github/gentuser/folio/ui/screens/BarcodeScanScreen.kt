@@ -11,6 +11,8 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import android.util.Log
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -32,6 +34,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.FlashOff
+import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -46,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -99,7 +104,42 @@ fun BarcodeScanScreen(onBack: () -> Unit) {
 
     val detectedState = rememberUpdatedState(detected)
     val previewViewRef = remember { arrayOf<PreviewView?>(null) }
+    val cameraRef = remember { arrayOf<Camera?>(null) }
     var previewReady by remember { mutableStateOf(false) }
+    var isFlashOn by remember { mutableStateOf(false) }
+    var hasFlashUnit by remember { mutableStateOf(false) }
+
+    // Torcia: applica lo stato alla CameraX corrente senza ri-binding;
+    // enableTorch e' asincrono, gli esiti vengono registrati.
+    fun setTorch(on: Boolean) {
+        val current = cameraRef[0] ?: return
+        val future = runCatching { current.cameraControl.enableTorch(on) }
+            .getOrElse { error ->
+                Log.w("BarcodeScanScreen", "enableTorch($on) non avviato", error)
+                return
+            }
+        future.addListener(
+            Runnable {
+                runCatching {
+                    if (future.isCancelled) {
+                        Log.w("BarcodeScanScreen", "enableTorch($on) annullato")
+                    } else {
+                        future.get() // solleva se la richiesta e' fallita
+                        Log.d("BarcodeScanScreen", "Torcia ${if (on) "ON" else "OFF"}")
+                    }
+                }.onFailure { error ->
+                    Log.w("BarcodeScanScreen", "enableTorch($on) fallito", error)
+                }
+            },
+            ContextCompat.getMainExecutor(context)
+        )
+    }
+
+    // Alla uscita dalla schermata la torcia si spegne (la camera viene
+    // rilasciata dal lifecycle, ma la torcia va spenta esplicitamente).
+    DisposableEffect(Unit) {
+        onDispose { runCatching { cameraRef[0]?.cameraControl?.enableTorch(false) } }
+    }
 
     val galleryLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -145,10 +185,18 @@ fun BarcodeScanScreen(onBack: () -> Unit) {
         }
         runCatching {
             provider.unbindAll()
-            provider.bindToLifecycle(
+            cameraRef[0] = provider.bindToLifecycle(
                 lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis
             )
+            hasFlashUnit = runCatching { cameraRef[0]?.cameraInfo?.hasFlashUnit() == true }
+                .getOrDefault(false)
+            if (isFlashOn && hasFlashUnit) setTorch(true)
         }
+    }
+
+    // Torcia applicata senza ri-binding quando il toggle cambia.
+    LaunchedEffect(isFlashOn) {
+        if (hasFlashUnit) setTorch(isFlashOn)
     }
 
     Scaffold(
@@ -159,6 +207,27 @@ fun BarcodeScanScreen(onBack: () -> Unit) {
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
+                    }
+                },
+                actions = {
+                    // Flash (torcia) per l'acquisizione: visibile solo se la
+                    // camera ha un'unita' flash; evidenziato quando acceso.
+                    IconButton(
+                        onClick = { isFlashOn = !isFlashOn },
+                        enabled = hasFlashUnit,
+                        colors = if (isFlashOn) {
+                            androidx.compose.material3.IconButtonDefaults.iconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        } else {
+                            androidx.compose.material3.IconButtonDefaults.iconButtonColors()
+                        }
+                    ) {
+                        Icon(
+                            if (isFlashOn) Icons.Filled.FlashOn else Icons.Filled.FlashOff,
+                            contentDescription = stringResource(R.string.flash)
+                        )
                     }
                 }
             )
