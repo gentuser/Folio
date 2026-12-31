@@ -515,55 +515,10 @@ fun CropAndEnhanceScreen(
                 }
                 if (!isSignatureMode) {
                     Spacer(Modifier.height(12.dp))
-                    // Copia testo (OCR) e Ripeti acquisizione fianco a
-                    // fianco, subito visibili senza scorrere: Ripeti
-                    // scarta questa pagina e riapre la fotocamera.
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { viewModel.copyRecognizedText() },
-                            enabled = !uiState.isOcrRunning && !uiState.isSaving && uiState.sourceBitmap != null,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            if (uiState.isOcrRunning) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp), strokeWidth = 2.dp
-                                )
-                            } else {
-                                Icon(
-                                    Icons.Outlined.ContentCopy,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                            }
-                            Text(
-                                stringResource(R.string.copy_text_ocr),
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = { requestExit(ExitKind.RETAKE) },
-                            enabled = !uiState.isSaving && uiState.sourceBitmap != null,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                Icons.Filled.PhotoCamera,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                stringResource(R.string.retake_capture),
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
+                    // Filigrana PRIMA di Copia testo (OCR) / Ripeti
+                    // acquisizione: con la filigrana attiva il campo
+                    // testo non deve piu' spingere la riga OCR fuori
+                    // dalla vista (era tagliata).
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
@@ -589,6 +544,57 @@ fun CropAndEnhanceScreen(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    // Copia testo (OCR) e Ripeti acquisizione fianco a
+                    // fianco, subito visibili senza scorrere: Ripeti
+                    // scarta questa pagina e riapre la fotocamera.
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { viewModel.copyRecognizedText() },
+                            enabled = !uiState.isOcrRunning && !uiState.isSaving && uiState.sourceBitmap != null,
+                            modifier = Modifier.weight(1f).height(48.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) {
+                            if (uiState.isOcrRunning) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp), strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Outlined.ContentCopy,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text(
+                                stringResource(R.string.copy_text_ocr),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { requestExit(ExitKind.RETAKE) },
+                            enabled = !uiState.isSaving && uiState.sourceBitmap != null,
+                            modifier = Modifier.weight(1f).height(48.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) {
+                            Icon(
+                                Icons.Filled.PhotoCamera,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                stringResource(R.string.retake_capture),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
                 if (isSignatureMode) {

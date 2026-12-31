@@ -8,6 +8,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -25,21 +26,32 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AccountBalance
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Euro
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Draw
@@ -52,13 +64,17 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.Surface
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -88,8 +104,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -104,8 +124,12 @@ import io.github.gentuser.folio.data.model.SignatureOverlay
 import io.github.gentuser.folio.data.model.TextOverlay
 import io.github.gentuser.folio.data.repository.DocumentRepository
 import io.github.gentuser.folio.domain.ImageProcessor
+import io.github.gentuser.folio.domain.OcrFields
+import io.github.gentuser.folio.domain.OcrIndexer
+import io.github.gentuser.folio.domain.OcrManager
 import io.github.gentuser.folio.ui.components.UnsavedChangesDialog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -209,6 +233,76 @@ fun DocumentViewerScreen(
     )
     val currentOverlay = overlays[currentPageIndex]
 
+    // --- OCR: testo indicizzato (Flow Room, aggiornato quando
+    // l'indicizzazione in background finisce) e campi strutturati
+    // estratti offline via regex. La strip compare solo se c'e'
+    // almeno un campo. ---
+    val ocrText = uiState.document?.ocrText.orEmpty()
+    val ocrFields = remember(ocrText) { OcrFields.extract(ocrText) }
+    var showFieldsSheet by remember { mutableStateOf(false) }
+    var showRawOcr by remember { mutableStateOf(false) }
+    var copiedFieldId by remember { mutableStateOf<String?>(null) }
+    var isCopyingOcr by remember { mutableStateOf(false) }
+    // Spunta verde per 1,5 s dopo la copia di un chip.
+    LaunchedEffect(copiedFieldId) {
+        if (copiedFieldId != null) {
+            delay(1500)
+            copiedFieldId = null
+        }
+    }
+
+    fun fieldLabel(category: OcrFields.Category): String = context.getString(
+        when (category) {
+            OcrFields.Category.DATE -> R.string.ocr_field_date
+            OcrFields.Category.AMOUNT -> R.string.ocr_field_amount
+            OcrFields.Category.IBAN -> R.string.ocr_field_iban
+            OcrFields.Category.FISCAL_CODE -> R.string.ocr_field_fiscal_code
+        }
+    )
+
+    fun copyToClipboard(text: String, snackbarMessage: String) {
+        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+            as? android.content.ClipboardManager
+        clipboard?.setPrimaryClip(android.content.ClipData.newPlainText(text, text))
+        scope.launch { snackbarHostState.showSnackbar(snackbarMessage) }
+    }
+
+    fun copyField(field: OcrFields.Field) {
+        copiedFieldId = field.id
+        copyToClipboard(
+            field.copyValue,
+            context.getString(R.string.ocr_field_copied, fieldLabel(field.category))
+        )
+    }
+
+    /** Bottone OCR della barra inferiore: copia il testo indicizzato,
+     *  altrimenti riconosce la pagina corrente on-demand e indica
+     *  l'indicizzazione completa in background per popolare i campi. */
+    fun copyViewerOcrText() {
+        if (isCopyingOcr) return
+        if (ocrText.isNotBlank()) {
+            copyToClipboard(ocrText, context.getString(R.string.ocr_copied))
+            return
+        }
+        val page = currentPage ?: return
+        isCopyingOcr = true
+        scope.launch {
+            val file = repository.resolveStoredPath(page.processedPath)
+            val text = if (file.exists()) {
+                runCatching { OcrManager.recognizeFile(file).plainText }.getOrDefault("")
+            } else {
+                ""
+            }
+            isCopyingOcr = false
+            if (text.isBlank()) {
+                snackbarHostState.showSnackbar(context.getString(R.string.ocr_no_text))
+            } else {
+                copyToClipboard(text, context.getString(R.string.ocr_copied))
+                launch { runCatching { OcrIndexer.indexDocument(repository, documentId) } }
+            }
+        }
+    }
+
     LaunchedEffect(uiState.statusMessage) {
         uiState.statusMessage?.let { snackbarHostState.showSnackbar(it) }
     }
@@ -272,6 +366,14 @@ fun DocumentViewerScreen(
                             modifier = Modifier.padding(end = 8.dp).size(24.dp),
                             strokeWidth = 2.dp
                         )
+                    }
+                    if (ocrFields.isNotEmpty()) {
+                        IconButton(onClick = { showFieldsSheet = true }) {
+                            Icon(
+                                Icons.Filled.AutoAwesome,
+                                contentDescription = stringResource(R.string.ocr_fields_sheet_title)
+                            )
+                        }
                     }
                     IconButton(onClick = { viewModel.exportAndShare(PdfQuality.MEDIUM) }) {
                         Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.share))
@@ -349,6 +451,37 @@ fun DocumentViewerScreen(
                         }
                     }
                 }
+                // Strip OCR: solo se l'OCR ha estratto campi strutturati.
+                // Sotto l'anteprima e sopra la barra delle azioni.
+                if (ocrFields.isNotEmpty()) {
+                    LazyRow(
+                        state = rememberLazyListState(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(end = 8.dp)
+                    ) {
+                        items(ocrFields, key = { it.id }) { field ->
+                            OcrFieldChip(
+                                field = field,
+                                label = fieldLabel(field.category),
+                                copied = copiedFieldId == field.id,
+                                onClick = { copyField(field) }
+                            )
+                        }
+                        item(key = "view_all") {
+                            OcrFieldChip(
+                                field = null,
+                                label = stringResource(
+                                    R.string.ocr_fields_view_all, ocrFields.size
+                                ),
+                                copied = false,
+                                onClick = { showFieldsSheet = true }
+                            )
+                        }
+                    }
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -419,6 +552,20 @@ fun DocumentViewerScreen(
                         label = stringResource(R.string.edit_page),
                         enabled = currentPage != null,
                         onClick = { currentPage?.let(onEditPage) }
+                    )
+                    ViewerBottomAction(
+                        icon = {
+                            if (isCopyingOcr) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp), strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(Icons.Outlined.ContentCopy, contentDescription = null)
+                            }
+                        },
+                        label = stringResource(R.string.ocr),
+                        enabled = currentPage != null && !isCopyingOcr,
+                        onClick = { copyViewerOcrText() }
                     )
                 }
             }
@@ -562,6 +709,30 @@ fun DocumentViewerScreen(
                 showUnsavedDialog = false
                 viewModel.clearOverlays()
                 discardAction?.invoke()
+            }
+        )
+    }
+
+    if (showFieldsSheet) {
+        OcrFieldsSheet(
+            fields = ocrFields,
+            onDismiss = { showFieldsSheet = false },
+            onCopyField = { copyField(it) },
+            onShowRawText = {
+                showFieldsSheet = false
+                showRawOcr = true
+            },
+            fieldLabel = ::fieldLabel
+        )
+    }
+
+    if (showRawOcr) {
+        RawOcrDialog(
+            text = ocrText,
+            fields = ocrFields,
+            onDismiss = { showRawOcr = false },
+            onCopyFullText = {
+                copyToClipboard(ocrText, context.getString(R.string.ocr_copied))
             }
         )
     }
@@ -989,6 +1160,253 @@ internal fun currentPageIndex(
     return visible.firstOrNull { it.visibleFraction(viewportHeight) >= 0.5f }?.index
         ?: visible.maxByOrNull { it.visiblePixels(viewportHeight) }?.index
         ?: fallback
+}
+
+/** Icona per categoria campo OCR. */
+private fun ocrFieldIcon(category: OcrFields.Category): androidx.compose.ui.graphics.vector.ImageVector =
+    when (category) {
+        OcrFields.Category.DATE -> Icons.Filled.CalendarToday
+        OcrFields.Category.AMOUNT -> Icons.Filled.Euro
+        OcrFields.Category.IBAN -> Icons.Filled.AccountBalance
+        OcrFields.Category.FISCAL_CODE -> Icons.Filled.Badge
+    }
+
+/**
+ * Chip compatto della strip OCR (Material 3 semantici:
+ * secondaryContainer / onSecondaryContainer, leggibili in chiaro
+ * e scuro). Dopo la copia l'icona diventa una spunta verde per
+ * 1,5 s. [field] null = chip "Vedi tutti" finale.
+ */
+@Composable
+private fun OcrFieldChip(
+    field: OcrFields.Field?,
+    label: String,
+    copied: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val contentColor = if (copied) colors.onSecondaryContainer else colors.onSecondaryContainer
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(24.dp),
+        color = colors.secondaryContainer,
+        contentColor = contentColor,
+        modifier = Modifier.heightIn(min = 48.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            if (copied && field != null) {
+                Icon(
+                    Icons.Filled.Check,
+                    contentDescription = null,
+                    tint = androidx.compose.ui.graphics.Color(0xFF2E7D32),
+                    modifier = Modifier.size(20.dp)
+                )
+            } else if (field != null) {
+                Icon(
+                    ocrFieldIcon(field.category),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp)
+                )
+            } else {
+                Icon(
+                    Icons.Filled.AutoAwesome,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Column {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (field != null) {
+                    Text(
+                        OcrFields.shortDisplay(field),
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (field.isLikelyTotal) {
+                        Text(
+                            stringResource(R.string.ocr_fields_likely_total),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.primary,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Elenco verticale dei campi estratti, raggruppato per categoria.
+ * Pulsanti Copia minHeight 48 dp e ben distanziati.
+ */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun OcrFieldsSheet(
+    fields: List<OcrFields.Field>,
+    onDismiss: () -> Unit,
+    onCopyField: (OcrFields.Field) -> Unit,
+    onShowRawText: () -> Unit,
+    fieldLabel: (OcrFields.Category) -> String
+) {
+    // skipPartiallyExpanded: il foglio si apre quasi a tutto schermo
+    // cosi' l'elenco (weight 1f) e' scorrevole e il bottone testo
+    // grezzo resta sempre visibile, senza righe tagliate sotto la
+    // barra di sistema.
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val grouped = OcrFields.Category.values()
+        .mapNotNull { category ->
+            fields.filter { it.category == category }.takeIf { it.isNotEmpty() }
+                ?.let { category to it }
+        }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.85f)
+                .navigationBarsPadding()
+                .padding(PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp))
+        ) {
+            Text(
+                stringResource(R.string.ocr_fields_sheet_title),
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                grouped.forEach { (category, categoryFields) ->
+                    item(key = "header-$category") {
+                        Text(
+                            fieldLabel(category),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(top = 12.dp, bottom = 4.dp)
+                        )
+                    }
+                    items(categoryFields, key = { it.id }) { field ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .padding(end = 4.dp)
+                        ) {
+                            Icon(
+                                ocrFieldIcon(category),
+                                contentDescription = null,
+                                modifier = Modifier.size(22.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    field.displayValue,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (field.isLikelyTotal) {
+                                    Text(
+                                        stringResource(R.string.ocr_fields_likely_total),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                            TextButton(
+                                onClick = { onCopyField(field) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .padding(start = 16.dp)
+                            ) {
+                                Icon(
+                                    Icons.Outlined.ContentCopy,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.copy))
+                            }
+                        }
+                    }
+                }
+            }
+            OutlinedButton(
+                onClick = onShowRawText,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .padding(vertical = 12.dp)
+            ) {
+                Text(stringResource(R.string.ocr_fields_raw_text), maxLines = 1, softWrap = false)
+            }
+        }
+    }
+}
+
+/** Testo OCR grezzo con i campi estratti evidenziati in giallo chiaro. */
+@Composable
+private fun RawOcrDialog(
+    text: String,
+    fields: List<OcrFields.Field>,
+    onDismiss: () -> Unit,
+    onCopyFullText: () -> Unit
+) {
+    val annotated = buildAnnotatedString {
+        var cursor = 0
+        fields.sortedBy { it.start }
+            .filter { it.start >= cursor && it.end <= text.length }
+            .forEach { field ->
+                if (field.start > cursor) append(text.substring(cursor, field.start))
+                withStyle(
+                    SpanStyle(
+                        background = Color(0xFFFFF59D),
+                        color = Color.Black
+                    )
+                ) { append(text.substring(field.start, field.end)) }
+                cursor = field.end
+            }
+        if (cursor < text.length) append(text.substring(cursor))
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.ocr_fields_raw_text)) },
+        text = {
+            Text(
+                annotated,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 480.dp)
+                    .verticalScroll(rememberScrollState())
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onCopyFullText) {
+                Text(stringResource(R.string.ocr_fields_copy_full_text))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        }
+    )
 }
 
 /** Maniglia circolare agli angoli del Box firma, dentro lo stesso Box. */
