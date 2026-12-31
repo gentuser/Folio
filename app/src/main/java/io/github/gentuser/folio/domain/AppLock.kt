@@ -16,8 +16,10 @@ object AppLock {
         prefs(context).edit().putBoolean(FolioApplication.PREF_APP_LOCK_ENABLED, enabled).commit()
     }
 
+    // Di default SPENTO: l'auto-scatto va abilitato esplicitamente
+    // dall'utente (toggle in fotocamera).
     fun isAutoCaptureEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(FolioApplication.PREF_AUTO_CAPTURE, true)
+        prefs(context).getBoolean(FolioApplication.PREF_AUTO_CAPTURE, false)
 
     fun setAutoCaptureEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(FolioApplication.PREF_AUTO_CAPTURE, enabled).commit()

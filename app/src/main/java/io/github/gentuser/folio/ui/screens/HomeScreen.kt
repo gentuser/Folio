@@ -289,6 +289,21 @@ fun HomeScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    // Se l'area selezionata risulta bloccata (bloccata in Impostazioni
+    // mentre eravamo qui, oppure sblocco scaduto in background) i
+    // documenti non devono restare visibili senza biometria/PIN:
+    // torna a "Tutti" e richiedi lo sblocco.
+    LaunchedEffect(uiState.lockedWorkspaces, uiState.selectedFolder) {
+        val folder = uiState.selectedFolder
+        if (folder != HomeViewModel.FOLDER_ALL &&
+            uiState.lockedWorkspaces.any { it.equals(folder, ignoreCase = true) } &&
+            !AppLockSession.isWorkspaceUnlocked(folder)
+        ) {
+            viewModel.onFolderSelected(HomeViewModel.FOLDER_ALL)
+            lockedGate = LockedGate.Folder(folder)
+        }
+    }
+
     fun isLockedWorkspace(name: String): Boolean =
         name != HomeViewModel.FOLDER_ALL &&
             uiState.lockedWorkspaces.any { it.equals(name, ignoreCase = true) } &&
