@@ -246,8 +246,9 @@ private fun CameraScreenContent(
     val selectedIdType = idCardType ?: IdDocumentType.GENERALE
     val frontBackMode = selectedIdType != IdDocumentType.GENERALE
     val isFlashOn by viewModel.isFlashOn.collectAsState()
-    // Auto-scatto: attivo di default (preferenza), solo modalita' Documento.
-    var autoCaptureEnabled by remember {
+    // Auto-scatto: preferenza, solo modalita' Documento. rememberSaveable:
+    // torna alla fotocamera dall'editor senza perdere lo stato scelto.
+    var autoCaptureEnabled by androidx.compose.runtime.saveable.rememberSaveable {
         mutableStateOf(AppLock.isAutoCaptureEnabled(context))
     }
     var autoStatus by remember { mutableStateOf(AutoCaptureDetector.Status.IDLE) }
@@ -259,7 +260,13 @@ private fun CameraScreenContent(
         autoProgress = 0f
     }
     // Preset cornice guida in modalita' Documento: A4 Vert. di default.
-    var guideFormat by remember { mutableStateOf(io.github.gentuser.folio.data.model.PageFormat.A4_PORTRAIT) }
+    // rememberSaveable (nome dell'enum, serializzabile in Bundle):
+    // tornare dall'editor (freccia / Ripeti acquisizione) riapre la
+    // fotocamera con formato e toggle intatti.
+    var guideFormatName by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(io.github.gentuser.folio.data.model.PageFormat.A4_PORTRAIT.name)
+    }
+    val guideFormat = io.github.gentuser.folio.data.model.PageFormat.valueOf(guideFormatName)
 
     // "+ Pagina": la fotocamera si apre pronta in modalita' Documento e
     // Indietro annulla l'aggiunta senza toccare le pagine gia' salvate
@@ -822,7 +829,7 @@ private fun CameraScreenContent(
                         ).forEach { (format, resId) ->
                             FilterChip(
                                 selected = guideFormat == format,
-                                onClick = { guideFormat = format },
+                                onClick = { guideFormatName = format.name },
                                 label = { Text(stringResource(resId)) }
                             )
                         }

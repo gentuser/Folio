@@ -325,6 +325,7 @@
     <string name="merge_failed">Échec de la fusion des PDF</string>
     <string name="merge_requires_two">Sélectionnez au moins deux documents à fusionner</string>
     <string name="copy_text_ocr">Copier le texte (OCR)</string>
+    <string name="retake_capture">Reprendre la capture</string>
     <string name="ocr_copied">Texte copié dans le presse-papiers</string>
     <string name="ocr_no_text">Aucun texte lisible trouvé</string>
     <string name="drag_to_reorder">Appuyez longuement et glissez pour réordonner</string>

@@ -325,6 +325,7 @@
     <string name="merge_failed">Falha ao mesclar PDFs</string>
     <string name="merge_requires_two">Selecione pelo menos dois documentos para mesclar</string>
     <string name="copy_text_ocr">Copiar texto (OCR)</string>
+    <string name="retake_capture">Repetir captura</string>
     <string name="ocr_copied">Texto copiado para a área de transferência</string>
     <string name="ocr_no_text">Nenhum texto legível encontrado</string>
     <string name="drag_to_reorder">Toque prolongado e arraste para reordenar</string>

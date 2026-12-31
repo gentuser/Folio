@@ -325,6 +325,7 @@
     <string name="merge_failed">PDF-Zusammenführung fehlgeschlagen</string>
     <string name="merge_requires_two">Wählen Sie mindestens zwei Dokumente zum Zusammenführen aus</string>
     <string name="copy_text_ocr">Text kopieren (OCR)</string>
+    <string name="retake_capture">Erneut aufnehmen</string>
     <string name="ocr_copied">Text in die Zwischenablage kopiert</string>
     <string name="ocr_no_text">Kein lesbarer Text gefunden</string>
     <string name="drag_to_reorder">Länger drücken und ziehen zum Anordnen</string>

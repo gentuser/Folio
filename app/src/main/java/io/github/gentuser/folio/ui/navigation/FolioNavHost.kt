@@ -44,9 +44,16 @@ object Routes {
         else -> CAMERA_NO_DOCUMENT
     }
 
-    fun crop(file: File, documentId: Long, pageId: Long = -1L, isSignatureMode: Boolean = false) =
+    fun crop(
+        file: File,
+        documentId: Long,
+        pageId: Long = -1L,
+        isSignatureMode: Boolean = false,
+        fromCamera: Boolean = false
+    ) =
         "crop/${Uri.encode(file.absolutePath)}?documentId=$documentId&pageId=$pageId" +
-            if (isSignatureMode) "&signature=true" else ""
+            if (isSignatureMode) "&signature=true" else "" +
+            if (fromCamera) "&fromCamera=true" else ""
 
     fun detail(documentId: Long) = "detail/$documentId"
 
@@ -120,7 +127,7 @@ fun FolioNavHost(
             CameraScreen(
                 documentId = null,
                 onCapture = { file, docId ->
-                    navController.navigate(Routes.crop(file, docId ?: -1L))
+                    navController.navigate(Routes.crop(file, docId ?: -1L, fromCamera = true))
                 },
                 onNext = { navController.popBackStack() },
                 onBack = { navController.popBackStack() },
@@ -165,7 +172,7 @@ fun FolioNavHost(
                             Routes.crop(file, id ?: -1L, isSignatureMode = true)
                         )
                     } else {
-                        navController.navigate(Routes.crop(file, id ?: -1L))
+                        navController.navigate(Routes.crop(file, id ?: -1L, fromCamera = true))
                     }
                 },
                 onNext = { id ->
@@ -191,6 +198,10 @@ fun FolioNavHost(
                 androidx.navigation.navArgument("signature") {
                     type = androidx.navigation.NavType.BoolType
                     defaultValue = false
+                },
+                androidx.navigation.navArgument("fromCamera") {
+                    type = androidx.navigation.NavType.BoolType
+                    defaultValue = false
                 }
             )
         ) { entry ->
@@ -198,6 +209,7 @@ fun FolioNavHost(
             val documentId = entry.arguments?.getLong("documentId") ?: -1L
             val pageId = entry.arguments?.getLong("pageId") ?: -1L
             val isSignatureMode = entry.arguments?.getBoolean("signature") ?: false
+            val fromCamera = entry.arguments?.getBoolean("fromCamera") ?: false
             val vm: CropEnhanceViewModel = viewModel(
                 factory = CropEnhanceViewModel.factory(
                     repository = repository,
@@ -219,6 +231,18 @@ fun FolioNavHost(
                     navController.popBackStack(Routes.SETTINGS, inclusive = false)
                 },
                 onBack = { navController.popBackStack() },
+                onRetake = {
+                    // Da fotocamera (o modifica pagina / aggiunta pagina):
+                    // la schermata precedente e' gia' nello stack, pop
+                    // preserva lo stato della fotocamera. Da galleria non
+                    // c'e' fotocamera sotto: scarta il crop e aprila.
+                    if (fromCamera || documentId != -1L || pageId != -1L) {
+                        navController.popBackStack()
+                    } else {
+                        navController.popBackStack()
+                        navController.navigate(Routes.camera(null))
+                    }
+                },
                 onSaveAndAddAnother = { id ->
                     // documentId == -1 => scansione nuova: camera senza documento,
                     // le pagine in pendingPages sopravvivono grazie all'owner condiviso.

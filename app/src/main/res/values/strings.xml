@@ -325,6 +325,7 @@
     <string name="merge_failed">PDF merge failed</string>
     <string name="merge_requires_two">Select at least two documents to merge</string>
     <string name="copy_text_ocr">Copy text (OCR)</string>
+    <string name="retake_capture">Retake capture</string>
     <string name="ocr_copied">Text copied to clipboard</string>
     <string name="ocr_no_text">No readable text found</string>
     <string name="drag_to_reorder">Long-press and drag to reorder</string>

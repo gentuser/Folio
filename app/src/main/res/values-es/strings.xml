@@ -325,6 +325,7 @@
     <string name="merge_failed">Error al combinar los PDF</string>
     <string name="merge_requires_two">Selecciona al menos dos documentos para combinar</string>
     <string name="copy_text_ocr">Copiar texto (OCR)</string>
+    <string name="retake_capture">Repetir captura</string>
     <string name="ocr_copied">Texto copiado al portapapeles</string>
     <string name="ocr_no_text">No se encontró texto legible</string>
     <string name="drag_to_reorder">Mantén pulsado y arrastra para reordenar</string>

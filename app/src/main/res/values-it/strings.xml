@@ -325,6 +325,7 @@
     <string name="merge_failed">Unione PDF non riuscita</string>
     <string name="merge_requires_two">Seleziona almeno due documenti da unire</string>
     <string name="copy_text_ocr">Copia testo (OCR)</string>
+    <string name="retake_capture">Ripeti acquisizione</string>
     <string name="ocr_copied">Testo copiato negli appunti</string>
     <string name="ocr_no_text">Nessun testo leggibile trovato</string>
     <string name="drag_to_reorder">Tieni premuto e trascina per riordinare</string>

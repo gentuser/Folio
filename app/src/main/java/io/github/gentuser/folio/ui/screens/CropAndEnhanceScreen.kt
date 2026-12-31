@@ -37,6 +37,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
@@ -98,6 +99,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import io.github.gentuser.folio.R
 import io.github.gentuser.folio.data.model.PageFilter
 import io.github.gentuser.folio.ui.components.PdfQualitySlider
@@ -114,11 +116,20 @@ import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
+/** Destinazione di uscita dall'editor (freccia / Finito / Ripeti
+ *  acquisizione), ricordata mentre si salva dopo il dialog modifiche
+ *  non salvate. */
+private enum class ExitKind { BACK, FINISH, RETAKE }
+
 @Composable
 fun CropAndEnhanceScreen(
     documentId: Long,
     pageId: Long,
     onBack: () -> Unit,
+    /** Ripeti acquisizione: scarta la pagina corrente e torna alla
+     *  fotocamera (schermata precedente se ne c'e' una, altrimenti
+     *  apre la fotocamera). Le pagine gia' accumulate restano. */
+    onRetake: () -> Unit = {},
     onSaveAndAddAnother: (Long) -> Unit,
     viewModel: CropEnhanceViewModel,
     scanSessionViewModel: ScanSessionViewModel,
@@ -142,36 +153,62 @@ fun CropAndEnhanceScreen(
     var showTextDialog by remember { mutableStateOf(false) }
     var textDraft by remember { mutableStateOf("") }
     var textColorDraft by remember { mutableStateOf(android.graphics.Color.BLACK) }
-    // Conferma uscita con modifiche non salvate (Finito, freccia o tasto
-    // Indietro). "Salva" dal dialog avvia il salvataggio normale e, a
-    // salvataggio riuscito, completa l'uscita (pendingFinishAfterSave).
+    // Conferma uscita con modifiche non salvate (freccia/tasto Indietro,
+    // Finito o Ripeti acquisizione). "Salva" dal dialog avvia il
+    // salvataggio normale e, a salvataggio riuscito, completa l'uscita
+    // verso la destinazione richiesta (pendingExitAfterSave).
     var showUnsavedDialog by remember { mutableStateOf(false) }
-    var pendingFinishAfterSave by remember { mutableStateOf(false) }
+    var pendingExitKind by remember { mutableStateOf<ExitKind>(ExitKind.BACK) }
+    var pendingExitAfterSave by remember { mutableStateOf<ExitKind?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
 
-    /** Uscita senza salvataggio: Home per i nuovi documenti, viewer per
-     *  "Modifica pagina", Impostazioni per la firma. */
-    fun doFinish() {
-        when {
-            isSignatureMode -> {
-                viewModel.cancelSignature()
-                onSignatureDone()
+    /** Uscita senza salvataggio verso [kind]: BACK torna alla schermata
+     *  precedente (fotocamera con lo stato preservato, viewer o dettaglio,
+     *  mai forzatamente Home); FINISH (pulsante "Finito") va a Home solo
+     *  per i nuovi documenti, altrimenti alla schermata precedente;
+     *  RETAKE scarta la pagina corrente e riapre la fotocamera.
+     *  Le pagine gia' accumulate in ScanSessionViewModel restano. */
+    fun doExit(kind: ExitKind) {
+        when (kind) {
+            ExitKind.RETAKE -> {
+                if (isSignatureMode) {
+                    viewModel.cancelSignature()
+                    onSignatureDone()
+                } else {
+                    onRetake()
+                }
             }
-            viewModel.isEditingExistingPage || viewModel.isAddingPageToDocument -> onBack()
-            else -> onFinished()
+            ExitKind.BACK -> {
+                if (isSignatureMode) {
+                    viewModel.cancelSignature()
+                    onSignatureDone()
+                } else {
+                    onBack()
+                }
+            }
+            ExitKind.FINISH -> when {
+                isSignatureMode -> {
+                    viewModel.cancelSignature()
+                    onSignatureDone()
+                }
+                viewModel.isEditingExistingPage || viewModel.isAddingPageToDocument -> onBack()
+                else -> onFinished()
+            }
         }
     }
 
-    /** Finito / freccia / tasto Indietro: chiede conferma ("Salvare le
-     *  modifiche?") se ci sono modifiche non salvate oppure se la pagina
-     *  non e' mai stata salvata in questa sessione (importazione nuova:
-     *  l'uscita la scarterebbe); altrimenti esce subito. */
-    fun requestExit() {
+    /** Freccia / tasto Indietro / Finito / Ripeti acquisizione: chiede
+     *  conferma ("Salvare le modifiche?") se ci sono modifiche non
+     *  salvate oppure se la pagina non e' mai stata salvata in questa
+     *  sessione (l'uscita la scarterebbe); altrimenti esce subito
+     *  verso [kind]. */
+    fun requestExit(kind: ExitKind) {
         if (uiState.isSaving || showSaveDialog || showTextDialog) return
         if (viewModel.hasUnsavedChanges.value || !viewModel.hasSavedOnce.value) {
+            pendingExitKind = kind
             showUnsavedDialog = true
         } else {
-            doFinish()
+            doExit(kind)
         }
     }
 
@@ -183,44 +220,57 @@ fun CropAndEnhanceScreen(
         when {
             isSignatureMode -> viewModel.saveSignature()
             viewModel.isEditingExistingPage || viewModel.isAddingPageToDocument -> {
-                pendingFinishAfterSave = true
+                pendingExitAfterSave = pendingExitKind
                 viewModel.save(addAnotherPage = false)
             }
             else -> {
-                pendingFinishAfterSave = true
+                pendingExitAfterSave = pendingExitKind
                 showSaveDialog = true
             }
         }
     }
 
-    // Indietro (sistema o freccia) passa sempre per requestExit: con
-    // modifiche non salvate mostra il dialog, altrimenti esce subito.
-    BackHandler(enabled = !uiState.isSaving) { requestExit() }
+    // Indietro (sistema o freccia) passa sempre per requestExit(BACK):
+    // con modifiche non salvate mostra il dialog, altrimenti torna
+    // alla schermata precedente (mai forzatamente Home).
+    BackHandler(enabled = !uiState.isSaving) { requestExit(ExitKind.BACK) }
     val eventContext = LocalContext.current
 
     LaunchedEffect(viewModel) {
         viewModel.events.collect { event ->
             when (event) {
                 is CropEvent.PageAdded -> {
-                    snackbarHostState.showSnackbar(eventContext.getString(R.string.page_added, event.count))
+                    // Snackbar in sotto-routina: showSnackbar sospende
+                    // finche' il messaggio sparisce (~4 s) e blocca la
+                    // navigazione verso la fotocamera. L'utente deve
+                    // vedere la fotocamera subito dopo "Altra pagina".
+                    launch {
+                        snackbarHostState.showSnackbar(
+                            eventContext.getString(R.string.page_added, event.count)
+                        )
+                    }
                     onSaveAndAddAnother(documentId)
                 }
                 is CropEvent.PdfSaved -> {
-                    snackbarHostState.showSnackbar(event.message)
-                    if (pendingFinishAfterSave) {
-                        pendingFinishAfterSave = false
-                        doFinish()
+                    launch { snackbarHostState.showSnackbar(event.message) }
+                    pendingExitAfterSave?.let { kind ->
+                        pendingExitAfterSave = null
+                        doExit(kind)
                     }
                 }
                 is CropEvent.LegacySaved -> {
                     if (event.addAnotherPage) {
-                        pendingFinishAfterSave = false
+                        pendingExitAfterSave = null
                         onSaveAndAddAnother(event.documentId)
                     } else {
-                        snackbarHostState.showSnackbar(eventContext.getString(R.string.document_saved))
-                        if (pendingFinishAfterSave) {
-                            pendingFinishAfterSave = false
-                            doFinish()
+                        launch {
+                            snackbarHostState.showSnackbar(
+                                eventContext.getString(R.string.document_saved)
+                            )
+                        }
+                        pendingExitAfterSave?.let { kind ->
+                            pendingExitAfterSave = null
+                            doExit(kind)
                         }
                     }
                 }
@@ -258,7 +308,9 @@ fun CropAndEnhanceScreen(
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = { requestExit() }) {
+                    // Freccia: torna alla schermata precedente (con
+                    // conferma se ci sono modifiche non salvate).
+                    IconButton(onClick = { requestExit(ExitKind.BACK) }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
                     }
                 },
@@ -266,9 +318,9 @@ fun CropAndEnhanceScreen(
                     // Finito sempre visibile (appena importata la foto):
                     // finche' non c'e' un salvataggio (o ci sono modifiche)
                     // chiede conferma, altrimenti esce subito; l'uscita e'
-                    // sempre gestita da requestExit.
+                    // sempre gestita da requestExit(FINISH).
                     if (!isSignatureMode) {
-                        Button(onClick = { requestExit() }) { Text(stringResource(R.string.finished)) }
+                        Button(onClick = { requestExit(ExitKind.FINISH) }) { Text(stringResource(R.string.finished)) }
                     }
                 }
             )
@@ -463,24 +515,53 @@ fun CropAndEnhanceScreen(
                 }
                 if (!isSignatureMode) {
                     Spacer(Modifier.height(12.dp))
-                    OutlinedButton(
-                        onClick = { viewModel.copyRecognizedText() },
-                        enabled = !uiState.isOcrRunning && !uiState.isSaving && uiState.sourceBitmap != null,
-                        modifier = Modifier.fillMaxWidth()
+                    // Copia testo (OCR) e Ripeti acquisizione fianco a
+                    // fianco, subito visibili senza scorrere: Ripeti
+                    // scarta questa pagina e riapre la fotocamera.
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (uiState.isOcrRunning) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp), strokeWidth = 2.dp
+                        OutlinedButton(
+                            onClick = { viewModel.copyRecognizedText() },
+                            enabled = !uiState.isOcrRunning && !uiState.isSaving && uiState.sourceBitmap != null,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            if (uiState.isOcrRunning) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp), strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Outlined.ContentCopy,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text(
+                                stringResource(R.string.copy_text_ocr),
+                                maxLines = 1,
+                                softWrap = false
                             )
-                        } else {
+                        }
+                        OutlinedButton(
+                            onClick = { requestExit(ExitKind.RETAKE) },
+                            enabled = !uiState.isSaving && uiState.sourceBitmap != null,
+                            modifier = Modifier.weight(1f)
+                        ) {
                             Icon(
-                                Icons.Outlined.ContentCopy,
+                                Icons.Filled.PhotoCamera,
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.width(6.dp))
+                            Text(
+                                stringResource(R.string.retake_capture),
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
-                        Text(stringResource(R.string.copy_text_ocr))
                     }
                     Spacer(Modifier.height(12.dp))
                     Row(
@@ -923,7 +1004,7 @@ fun CropAndEnhanceScreen(
             onSave = { onUnsavedSave() },
             onDiscard = {
                 showUnsavedDialog = false
-                doFinish()
+                doExit(pendingExitKind)
             }
         )
     }
