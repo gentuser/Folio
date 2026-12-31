@@ -65,6 +65,7 @@ import io.github.gentuser.folio.data.model.PdfQuality
 import io.github.gentuser.folio.data.model.WorkspaceNameValidator
 import io.github.gentuser.folio.data.repository.DocumentRepository
 import io.github.gentuser.folio.domain.AppLock
+import io.github.gentuser.folio.ui.components.BiometricUnlockDialog
 import io.github.gentuser.folio.ui.components.biometricAvailable
 import io.github.gentuser.folio.ui.components.DocumentThumbnail
 import io.github.gentuser.folio.ui.components.PdfQualitySlider
@@ -161,6 +162,12 @@ fun SettingsScreen(
     var pdfQuality by remember { mutableStateOf(PdfQuality.MEDIUM) }
     // Stato Compose locale: il pref da solo non ri-compone lo Switch.
     var appLockEnabled by remember { mutableStateOf(AppLock.isEnabled(context)) }
+    // Sbloccare un lock (switch OFF) richiede biometria/PIN: il tap non
+    // applica subito, apre il prompt e solo il successo sblocca.
+    var pendingUnlockWorkspace by remember {
+        mutableStateOf<DocumentRepository.WorkspaceStat?>(null)
+    }
+    var pendingAppLockDisable by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<DocumentRepository.WorkspaceStat?>(null) }
     var deleteTarget by remember { mutableStateOf<DocumentRepository.WorkspaceStat?>(null) }
     var confirmDeleteAllTarget by remember { mutableStateOf<DocumentRepository.WorkspaceStat?>(null) }
@@ -275,8 +282,14 @@ fun SettingsScreen(
                         LockSwitchRow(
                             checked = appLockEnabled,
                             onCheckedChange = { enabled ->
-                                appLockEnabled = enabled
-                                AppLock.setEnabled(context, enabled)
+                                if (enabled) {
+                                    appLockEnabled = true
+                                    AppLock.setEnabled(context, true)
+                                } else {
+                                    // Disattivare il blocco app richiede
+                                    // biometria/PIN (vedi dialog sotto).
+                                    pendingAppLockDisable = true
+                                }
                             },
                             enabled = biometricAvailable(context) || !appLockEnabled,
                             label = stringResource(R.string.app_lock_enabled),
@@ -525,7 +538,13 @@ fun SettingsScreen(
                             LockSwitchRow(
                                 checked = stat.isLocked,
                                 onCheckedChange = { locked ->
-                                    viewModel.setWorkspaceLocked(stat.id, locked)
+                                    if (locked) {
+                                        viewModel.setWorkspaceLocked(stat.id, true)
+                                    } else {
+                                        // Sbloccare l'area richiede
+                                        // biometria/PIN (vedi dialog sotto).
+                                        pendingUnlockWorkspace = stat
+                                    }
                                 },
                                 enabled = biometricAvailable(context) || !stat.isLocked,
                                 label = stringResource(R.string.workspace_lock),
@@ -536,6 +555,35 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    // Sblocco di un'area di lavoro: solo dopo biometria/PIN lo switch
+    // passa davvero a OFF (se annullato, resta bloccata).
+    pendingUnlockWorkspace?.let { stat ->
+        BiometricUnlockDialog(
+            visible = true,
+            title = stringResource(R.string.unlock_workspace, stat.displayName),
+            onSuccess = {
+                pendingUnlockWorkspace = null
+                viewModel.setWorkspaceLocked(stat.id, false)
+            },
+            onDismiss = { pendingUnlockWorkspace = null },
+            autoPrompt = true
+        )
+    }
+    // Disattivazione del blocco app: stessa protezione.
+    if (pendingAppLockDisable) {
+        BiometricUnlockDialog(
+            visible = true,
+            title = stringResource(R.string.lock_screen_title),
+            onSuccess = {
+                pendingAppLockDisable = false
+                appLockEnabled = false
+                AppLock.setEnabled(context, false)
+            },
+            onDismiss = { pendingAppLockDisable = false },
+            autoPrompt = true
+        )
     }
 
     if (showImportHint) {
