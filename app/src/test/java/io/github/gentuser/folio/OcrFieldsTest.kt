@@ -119,6 +119,41 @@ class OcrFieldsTest {
     }
 
     @Test
+    fun extractsRealOcrFiscalCodesWithWrongCheckCharWhenLabelPresent() {
+        // Testo OCR reale del primo documento scansionato: nome, data
+        // e comune (F839 = Napoli) corretti, ma Tesseract ha letto
+        // male il carattere di controllo in entrambi i codici.
+        val text = """
+            Sig. Carlo Francesco Romano, nato a Napoli (NA) il 12 Agosto 1983,
+            codice fiscale RMNCLF83M1 2F839P;
+            e Sig. Giovanni Marco Romano, nato a Napoli (NA) il 27 Settembre 1985,
+            codice fiscale RMNGNN85P27F839R ;
+        """.trimIndent()
+        val codes = OcrFields.extract(text)
+            .filter { it.category == OcrFields.Category.FISCAL_CODE }
+            .map { it.copyValue }
+        assertEquals(listOf("RMNCLF83M12F839P", "RMNGNN85P27F839R"), codes)
+    }
+
+    @Test
+    fun rejectsStructureValidCodeWithWrongCheckCharWithoutLabel() {
+        assertTrue(
+            OcrFields.extract("RMNGNN85P27F839R").none {
+                it.category == OcrFields.Category.FISCAL_CODE
+            }
+        )
+    }
+
+    @Test
+    fun rejectsLabelledCodeWithInvalidStructure() {
+        assertTrue(
+            OcrFields.extract("codice fiscale RMNGNN85X27F839R").none {
+                it.category == OcrFields.Category.FISCAL_CODE
+            }
+        )
+    }
+
+    @Test
     fun isValidIbanKnownExamples() {
         assertTrue(OcrFields.isValidIban("DE89370400440532013000"))
         assertFalse(OcrFields.isValidIban("DE88370400440532013000"))

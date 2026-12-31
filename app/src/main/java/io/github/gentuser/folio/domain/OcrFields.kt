@@ -99,8 +99,23 @@ object OcrFields {
             if (isValidIban(compact)) add(Category.IBAN, compact, m.value, m.range.first, m.range.last + 1)
         }
         fiscalCodeCandidateRegex.findAll(text).forEach { m ->
-            normalizeFiscalCodeCandidate(m.value)?.let { normalized ->
+            val normalized = normalizeFiscalCodeCandidate(m.value)
+            if (normalized != null) {
                 add(Category.FISCAL_CODE, normalized, normalized, m.range.first, m.range.last + 1)
+            } else {
+                // Secondo livello: struttura perfetta ma carattere di
+                // controllo non tornante. Su documenti reali Tesseract
+                // sbaglia spesso proprio l'ultima lettera (verificato
+                // su un documento reale: due codici con nome, data e
+                // comune corretti ma controllo letto male). Si accetta
+                // il codice com'e' stato letto solo se nelle vicinanze
+                // precede l'etichetta "codice fiscale", altrimenti un
+                // controllo fallito resta un rifiuto.
+                val compact = m.value.filter { it != ' ' && it != '\t' && it != '.' && it != '-' }
+                    .uppercase(Locale.ROOT)
+                if (hasFiscalCodeStructure(compact) && hasFiscalCodeLabelBefore(text, m.range.first)) {
+                    add(Category.FISCAL_CODE, compact, compact, m.range.first, m.range.last + 1)
+                }
             }
         }
         isoDateRegex.findAll(text).forEach { m ->
@@ -203,6 +218,16 @@ object OcrFields {
         }
         return null
     }
+
+    // Solo la frase completa: l'abbreviazione "CF" da sola e' troppo
+    // generica e accetterebbe codici con controllo sbagliato.
+    private val fiscalCodeLabelRegex = Regex("""(?i)codice\s+fiscale""")
+
+    /** True se entro [LABEL_WINDOW] caratteri prima di [index] c'e' un'etichetta di codice fiscale. */
+    private fun hasFiscalCodeLabelBefore(text: String, index: Int): Boolean =
+        fiscalCodeLabelRegex.containsMatchIn(text.substring((index - LABEL_WINDOW).coerceAtLeast(0), index))
+
+    private const val LABEL_WINDOW = 48
 
     /** Correzioni OCR per posizione: cifre in posizioni di lettera e viceversa. */
     private fun correctFiscalCode(code: String): String = buildString(code.length) {
