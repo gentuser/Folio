@@ -87,6 +87,10 @@ data class CropUiState(
     val isSaving: Boolean = false,
     val isDetecting: Boolean = false,
     val isOcrRunning: Boolean = false,
+    /** Campi strutturati estratti dall'ultima OCR (pulsante "Estrai dati OCR"). */
+    val ocrExtractedFields: List<io.github.gentuser.folio.ocr.extractor.ExtractedField> = emptyList(),
+    /** Testo OCR grezzo dell'ultima estrazione, per il dialog evidenziato. */
+    val ocrExtractedText: String = "",
     /** Filigrana diagonale semitrasparente fusa solo al salvataggio (come firma/testo). */
     val watermarkEnabled: Boolean = false,
     val watermarkText: String = "",
@@ -132,6 +136,9 @@ sealed interface CropEvent {
 
     /** OCR completato senza testo leggibile. */
     data object OcrNoText : CropEvent
+
+    /** Estrazione dati OCR completata con almeno un campo: aprire il foglio. */
+    data object OcrFieldsReady : CropEvent
 }
 
 class CropEnhanceViewModel(
@@ -554,13 +561,17 @@ class CropEnhanceViewModel(
      * (gia' orientata EXIF); in assenza ricade sul file sorgente.
      * Il riconoscimento non modifica ritaglio, filtri o salvataggio.
      */
+    /** OCR sulla pagina corrente: sorgente preview 1280px se disponibile, altrimenti file sorgente. */
+    private suspend fun recognizeCurrentPage(): OcrResult =
+        previewSource?.takeIf { !it.isRecycled }?.let { bitmap ->
+            OcrManager.recognizeBitmap(bitmap)
+        } ?: OcrManager.recognizeFile(sourceFile)
+
     fun copyRecognizedText() {
         if (isSignatureMode || _uiState.value.isOcrRunning) return
         _uiState.update { it.copy(isOcrRunning = true, errorMessage = null) }
         viewModelScope.launch {
-            val result: OcrResult = previewSource?.takeIf { !it.isRecycled }?.let { bitmap ->
-                OcrManager.recognizeBitmap(bitmap)
-            } ?: OcrManager.recognizeFile(sourceFile)
+            val result = recognizeCurrentPage()
             _uiState.update { it.copy(isOcrRunning = false) }
             if (result.isEmpty) {
                 _events.emit(CropEvent.OcrNoText)
@@ -575,6 +586,36 @@ class CropEnhanceViewModel(
                 )
                 _events.emit(CropEvent.OcrCopied)
             }
+        }
+    }
+
+    /**
+     * OCR sulla pagina corrente + estrazione offline dei dati
+     * strutturati ([OcrFieldExtractor]). Al completamento con almeno
+     * un campo la UI apre la stessa ModalBottomSheet del
+     * visualizzatore; senza testo o senza campi, Snackbar.
+     */
+    fun extractOcrFields() {
+        if (isSignatureMode || _uiState.value.isOcrRunning) return
+        _uiState.update { it.copy(isOcrRunning = true, errorMessage = null) }
+        viewModelScope.launch {
+            val result = recognizeCurrentPage()
+            if (result.isEmpty) {
+                _uiState.update { it.copy(isOcrRunning = false) }
+                _events.emit(CropEvent.OcrNoText)
+                return@launch
+            }
+            val fields = withContext(Dispatchers.Default) {
+                io.github.gentuser.folio.ocr.extractor.OcrFieldExtractor.extract(result.plainText)
+            }
+            _uiState.update {
+                it.copy(
+                    isOcrRunning = false,
+                    ocrExtractedFields = fields,
+                    ocrExtractedText = result.plainText
+                )
+            }
+            _events.emit(if (fields.isEmpty()) CropEvent.OcrNoText else CropEvent.OcrFieldsReady)
         }
     }
 

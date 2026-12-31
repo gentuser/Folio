@@ -367,6 +367,7 @@
     <string name="ocr_extracted_us_ein">EIN</string>
     <string name="ocr_extracted_de_steuer_id">Identificador fiscal</string>
     <string name="ocr_extracted_de_rv_number">Número de pensión</string>
+    <string name="ocr_extract_fields">Extraer datos OCR</string>
     <string name="ocr_no_text_found">No se encontró texto</string>
     <string name="retake_capture">Repetir captura</string>
     <string name="ocr_copied">Texto copiado al portapapeles</string>

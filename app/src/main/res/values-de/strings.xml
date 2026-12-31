@@ -367,6 +367,7 @@
     <string name="ocr_extracted_us_ein">EIN</string>
     <string name="ocr_extracted_de_steuer_id">Steuer-ID</string>
     <string name="ocr_extracted_de_rv_number">Rentenversicherungsnummer</string>
+    <string name="ocr_extract_fields">OCR-Daten extrahieren</string>
     <string name="ocr_no_text_found">Kein Text gefunden</string>
     <string name="retake_capture">Erneut aufnehmen</string>
     <string name="ocr_copied">Text in die Zwischenablage kopiert</string>

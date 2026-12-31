@@ -36,8 +36,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
@@ -45,6 +47,7 @@ import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material3.AlertDialog
 import androidx.activity.compose.BackHandler
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -102,7 +105,11 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import io.github.gentuser.folio.R
 import io.github.gentuser.folio.data.model.PageFilter
+import io.github.gentuser.folio.ocr.extractor.ExtractedField
+import io.github.gentuser.folio.ocr.extractor.ExtractedFieldType
+import io.github.gentuser.folio.ui.components.ExtractedFieldsSheet
 import io.github.gentuser.folio.ui.components.PdfQualitySlider
+import io.github.gentuser.folio.ui.components.RawOcrDialog
 import io.github.gentuser.folio.ui.components.UnsavedChangesDialog
 import io.github.gentuser.folio.ui.components.labelRes
 import io.github.gentuser.folio.ui.components.pluralStringResource
@@ -146,6 +153,8 @@ fun CropAndEnhanceScreen(
     val ocrSuggestedFileName by viewModel.ocrSuggestedFileName.collectAsState()
     val pendingPages by scanSessionViewModel.pendingPages.collectAsState()
     var showSaveDialog by remember { mutableStateOf(false) }
+    var showExtractSheet by remember { mutableStateOf(false) }
+    var showRawOcr by remember { mutableStateOf(false) }
     // Al dialog di salvataggio: OCR della pagina per il nome suggerito.
     LaunchedEffect(showSaveDialog) {
         if (showSaveDialog) viewModel.suggestFileNameFromOcr()
@@ -235,6 +244,25 @@ fun CropAndEnhanceScreen(
     // alla schermata precedente (mai forzatamente Home).
     BackHandler(enabled = !uiState.isSaving) { requestExit(ExitKind.BACK) }
     val eventContext = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+
+    fun extractedFieldLabel(type: ExtractedFieldType): String =
+        eventContext.getString(type.labelRes())
+
+    fun copyExtractedField(field: ExtractedField) {
+        val clipboard = eventContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+            as? android.content.ClipboardManager
+        clipboard?.setPrimaryClip(
+            android.content.ClipData.newPlainText(field.value, field.value)
+        )
+        scope.launch {
+            snackbarHostState.showSnackbar(
+                eventContext.getString(
+                    R.string.ocr_field_copied, extractedFieldLabel(field.type)
+                )
+            )
+        }
+    }
 
     LaunchedEffect(viewModel) {
         viewModel.events.collect { event ->
@@ -290,6 +318,9 @@ fun CropAndEnhanceScreen(
                 }
                 is CropEvent.OcrNoText -> {
                     snackbarHostState.showSnackbar(eventContext.getString(R.string.ocr_no_text))
+                }
+                is CropEvent.OcrFieldsReady -> {
+                    showExtractSheet = true
                 }
             }
         }
@@ -515,49 +546,63 @@ fun CropAndEnhanceScreen(
                 }
                 if (!isSignatureMode) {
                     Spacer(Modifier.height(12.dp))
-                    // Filigrana PRIMA di Copia testo (OCR) / Ripeti
-                    // acquisizione: con la filigrana attiva il campo
-                    // testo non deve piu' spingere la riga OCR fuori
-                    // dalla vista (era tagliata).
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Switch(
-                            checked = uiState.watermarkEnabled,
-                            onCheckedChange = viewModel::onWatermarkEnabledChanged
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.watermark), style = MaterialTheme.typography.labelLarge)
-                    }
-                    if (uiState.watermarkEnabled) {
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = uiState.watermarkText.ifBlank {
-                                stringResource(
-                                    R.string.watermark_default,
-                                    java.time.LocalDate.now()
-                                        .format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy"))
-                                )
-                            },
-                            onValueChange = viewModel::onWatermarkTextChanged,
-                            label = { Text(stringResource(R.string.watermark_text)) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    // Copia testo (OCR) e Ripeti acquisizione fianco a
-                    // fianco, subito visibili senza scorrere: Ripeti
-                    // scarta questa pagina e riapre la fotocamera.
+                    // Riga 1: trigger filigrana evidenziato (pulsante
+                    // primario quando attiva, tono secondario altrimenti)
+                    // a sinistra e Copia testo (OCR) alla sua destra.
+                    // Il campo testo della filigrana segue subito sotto,
+                    // senza spingere fuori dalla vista la riga azioni.
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        val watermarkButtonModifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 52.dp)
+                        if (uiState.watermarkEnabled) {
+                            Button(
+                                onClick = { viewModel.onWatermarkEnabledChanged(false) },
+                                modifier = watermarkButtonModifier,
+                                contentPadding = PaddingValues(horizontal = 8.dp)
+                            ) {
+                                Icon(
+                                    Icons.Filled.WaterDrop,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    stringResource(R.string.watermark),
+                                    maxLines = 1, softWrap = false
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Icon(
+                                    Icons.Filled.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        } else {
+                            FilledTonalButton(
+                                onClick = { viewModel.onWatermarkEnabledChanged(true) },
+                                modifier = watermarkButtonModifier,
+                                contentPadding = PaddingValues(horizontal = 8.dp)
+                            ) {
+                                Icon(
+                                    Icons.Filled.WaterDrop,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    stringResource(R.string.watermark),
+                                    maxLines = 1, softWrap = false
+                                )
+                            }
+                        }
                         OutlinedButton(
                             onClick = { viewModel.copyRecognizedText() },
                             enabled = !uiState.isOcrRunning && !uiState.isSaving && uiState.sourceBitmap != null,
-                            modifier = Modifier.weight(1f).height(48.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 52.dp),
                             contentPadding = PaddingValues(horizontal = 8.dp)
                         ) {
                             if (uiState.isOcrRunning) {
@@ -578,10 +623,52 @@ fun CropAndEnhanceScreen(
                                 softWrap = false
                             )
                         }
+                    }
+                    if (uiState.watermarkEnabled) {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = uiState.watermarkText.ifBlank {
+                                stringResource(
+                                    R.string.watermark_default,
+                                    java.time.LocalDate.now()
+                                        .format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+                                )
+                            },
+                            onValueChange = viewModel::onWatermarkTextChanged,
+                            label = { Text(stringResource(R.string.watermark_text)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    // Riga 2: Estrai dati OCR (stessa ModalBottomSheet
+                    // del visualizzatore) e Ripeti acquisizione.
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { viewModel.extractOcrFields() },
+                            enabled = !uiState.isOcrRunning && !uiState.isSaving && uiState.sourceBitmap != null,
+                            modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) {
+                            Icon(
+                                Icons.Filled.AutoAwesome,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                stringResource(R.string.ocr_extract_fields),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                         OutlinedButton(
                             onClick = { requestExit(ExitKind.RETAKE) },
                             enabled = !uiState.isSaving && uiState.sourceBitmap != null,
-                            modifier = Modifier.weight(1f).height(48.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 52.dp),
                             contentPadding = PaddingValues(horizontal = 8.dp)
                         ) {
                             Icon(
@@ -1012,6 +1099,41 @@ fun CropAndEnhanceScreen(
             onDiscard = {
                 showUnsavedDialog = false
                 doExit(pendingExitKind)
+            }
+        )
+    }
+
+    if (showExtractSheet) {
+        ExtractedFieldsSheet(
+            fields = uiState.ocrExtractedFields,
+            onDismiss = { showExtractSheet = false },
+            onCopyField = { copyExtractedField(it) },
+            onShowRawText = {
+                showExtractSheet = false
+                showRawOcr = true
+            },
+            fieldLabel = ::extractedFieldLabel
+        )
+    }
+
+    if (showRawOcr) {
+        RawOcrDialog(
+            text = uiState.ocrExtractedText,
+            fields = uiState.ocrExtractedFields,
+            onDismiss = { showRawOcr = false },
+            onCopyFullText = {
+                showRawOcr = false
+                val clipboard = eventContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                    as? android.content.ClipboardManager
+                clipboard?.setPrimaryClip(
+                    android.content.ClipData.newPlainText(
+                        eventContext.getString(R.string.copy_text_ocr),
+                        uiState.ocrExtractedText
+                    )
+                )
+                scope.launch {
+                    snackbarHostState.showSnackbar(eventContext.getString(R.string.ocr_copied))
+                }
             }
         )
     }

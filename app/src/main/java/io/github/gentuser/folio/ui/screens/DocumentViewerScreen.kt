@@ -133,7 +133,10 @@ import io.github.gentuser.folio.domain.ImageProcessor
 import io.github.gentuser.folio.ocr.extractor.ExtractedField
 import io.github.gentuser.folio.ocr.extractor.ExtractedFieldType
 import io.github.gentuser.folio.ocr.extractor.OcrFieldExtractor
+import io.github.gentuser.folio.ui.components.ExtractedFieldsSheet
+import io.github.gentuser.folio.ui.components.RawOcrDialog
 import io.github.gentuser.folio.ui.components.labelRes
+import io.github.gentuser.folio.ui.components.ocrFieldIcon
 import io.github.gentuser.folio.domain.OcrIndexer
 import io.github.gentuser.folio.domain.OcrManager
 import io.github.gentuser.folio.ui.components.UnsavedChangesDialog
@@ -721,7 +724,7 @@ fun DocumentViewerScreen(
     }
 
     if (showFieldsSheet) {
-        OcrFieldsSheet(
+        ExtractedFieldsSheet(
             fields = ocrFields,
             onDismiss = { showFieldsSheet = false },
             onCopyField = { copyField(it) },
@@ -1169,29 +1172,6 @@ internal fun currentPageIndex(
         ?: fallback
 }
 
-/** Icona per tipo di campo estratto dall'OCR. */
-private fun ocrFieldIcon(type: ExtractedFieldType): androidx.compose.ui.graphics.vector.ImageVector =
-    when (type) {
-        ExtractedFieldType.AMOUNT -> Icons.Filled.Euro
-        ExtractedFieldType.DATE -> Icons.Filled.CalendarToday
-        ExtractedFieldType.IBAN, ExtractedFieldType.BIC -> Icons.Filled.AccountBalance
-        ExtractedFieldType.EMAIL -> Icons.Filled.Email
-        ExtractedFieldType.PHONE -> Icons.Filled.Phone
-        ExtractedFieldType.INVOICE_NUMBER -> Icons.Filled.Receipt
-        ExtractedFieldType.IT_TAX_CODE, ExtractedFieldType.IT_VAT,
-        ExtractedFieldType.ES_DNI, ExtractedFieldType.ES_NIE,
-        ExtractedFieldType.ES_NIF_CIF, ExtractedFieldType.PT_NIF,
-        ExtractedFieldType.UK_NINO, ExtractedFieldType.UK_UTR,
-        ExtractedFieldType.DE_STEUER_ID -> Icons.Filled.Badge
-        ExtractedFieldType.IT_HEALTH_CARD, ExtractedFieldType.FR_NIR,
-        ExtractedFieldType.PT_NISS, ExtractedFieldType.ES_NUSS,
-        ExtractedFieldType.DE_RV_NUMBER, ExtractedFieldType.US_SSN,
-        ExtractedFieldType.US_EIN -> Icons.Filled.HealthAndSafety
-        ExtractedFieldType.FR_SIREN, ExtractedFieldType.FR_SIRET,
-        ExtractedFieldType.FR_SPI -> Icons.Filled.Business
-        ExtractedFieldType.PT_CC -> Icons.Filled.CreditCard
-    }
-
 /**
  * Chip compatto della strip OCR (Material 3 semantici:
  * secondaryContainer / onSecondaryContainer, leggibili in chiaro
@@ -1265,166 +1245,6 @@ private fun OcrFieldChip(
             }
         }
     }
-}
-
-/**
- * Elenco verticale dei campi estratti, raggruppato per categoria.
- * Pulsanti Copia minHeight 48 dp e ben distanziati.
- */
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-@Composable
-private fun OcrFieldsSheet(
-    fields: List<ExtractedField>,
-    onDismiss: () -> Unit,
-    onCopyField: (ExtractedField) -> Unit,
-    onShowRawText: () -> Unit,
-    fieldLabel: (ExtractedFieldType) -> String
-) {
-    // skipPartiallyExpanded: il foglio si apre quasi a tutto schermo
-    // cosi' l'elenco (weight 1f) e' scorrevole e il bottone testo
-    // grezzo resta sempre visibile, senza righe tagliate sotto la
-    // barra di sistema.
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    // Raggruppamento per tipo, nell'ordine di priorita' dei risultati.
-    val grouped = fields.groupBy { it.type }.entries.toList()
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.85f)
-                .navigationBarsPadding()
-                .padding(PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp))
-        ) {
-            Text(
-                stringResource(R.string.ocr_fields_sheet_title),
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.padding(bottom = 8.dp)
-            )
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                grouped.forEach { (type, typeFields) ->
-                    item(key = "header-$type") {
-                        Text(
-                            fieldLabel(type),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(top = 12.dp, bottom = 4.dp)
-                        )
-                    }
-                    items(typeFields, key = { it.id }) { field ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 56.dp)
-                                .padding(end = 4.dp)
-                        ) {
-                            Icon(
-                                ocrFieldIcon(type),
-                                contentDescription = null,
-                                modifier = Modifier.size(22.dp),
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    field.displayValue,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (field.isLikelyTotal) {
-                                    Text(
-                                        stringResource(R.string.ocr_fields_likely_total),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                            }
-                            TextButton(
-                                onClick = { onCopyField(field) },
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .padding(start = 16.dp)
-                            ) {
-                                Icon(
-                                    Icons.Outlined.ContentCopy,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(stringResource(R.string.copy))
-                            }
-                        }
-                    }
-                }
-            }
-            OutlinedButton(
-                onClick = onShowRawText,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .padding(vertical = 12.dp)
-            ) {
-                Text(stringResource(R.string.ocr_fields_raw_text), maxLines = 1, softWrap = false)
-            }
-        }
-    }
-}
-
-/** Testo OCR grezzo con i campi estratti evidenziati in giallo chiaro. */
-@Composable
-private fun RawOcrDialog(
-    text: String,
-    fields: List<ExtractedField>,
-    onDismiss: () -> Unit,
-    onCopyFullText: () -> Unit
-) {
-    val annotated = buildAnnotatedString {
-        var cursor = 0
-        fields.sortedBy { it.start }
-            .filter { it.start >= cursor && it.end <= text.length }
-            .forEach { field ->
-                if (field.start > cursor) append(text.substring(cursor, field.start))
-                withStyle(
-                    SpanStyle(
-                        background = Color(0xFFFFF59D),
-                        color = Color.Black
-                    )
-                ) { append(text.substring(field.start, field.end)) }
-                cursor = field.end
-            }
-        if (cursor < text.length) append(text.substring(cursor))
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.ocr_fields_raw_text)) },
-        text = {
-            Text(
-                annotated,
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 480.dp)
-                    .verticalScroll(rememberScrollState())
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = onCopyFullText) {
-                Text(stringResource(R.string.ocr_fields_copy_full_text))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
-        }
-    )
 }
 
 /** Maniglia circolare agli angoli del Box firma, dentro lo stesso Box. */
