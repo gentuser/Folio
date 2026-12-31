@@ -9,13 +9,23 @@ import io.github.gentuser.folio.data.repository.DocumentRepository
  * chiamanti la lanciano in background; un fallimento lascia il
  * documento marcato come tentato (ocrIndexed) per non riprovare a
  * ogni apertura.
+ *
+ * Eccezione: senza modelli `tessdata` l'OCR restituisce sempre vuoto
+ * per design, quindi NON si marca il documento come indicizzato:
+ * quando i modelli saranno disponibili (estrazione da assets o copia
+ * manuale) il documento va riprovato. Per lo stesso motivo un
+ * documento gia' marcato ma con `ocrText` vuoto (indicizzato in una
+ * build senza modelli) viene riprovato finche' i modelli esistono.
  */
 object OcrIndexer {
 
-    /** Indice un documento; no-op se gia' indicizzato. */
+    /** Indice un documento; no-op se gia' indicizzato con testo. */
     suspend fun indexDocument(repository: DocumentRepository, documentId: Long) {
         val document = repository.getDocumentById(documentId) ?: return
-        if (document.ocrIndexed) return
+        if (document.ocrIndexed && document.ocrText.isNotBlank()) return
+        // Senza modelli il risultato sarebbe vuoto per definizione:
+        // non consumare il tentativo (ocrIndexed resterebbe 0).
+        if (!OcrManager.hasModels()) return
         val text = runCatching {
             repository.getPages(documentId).sortedBy { it.pageIndex }
                 .mapNotNull { page ->
@@ -37,6 +47,7 @@ object OcrIndexer {
 
     /** Indice tutti i documenti mai elaborati (es. all'avvio della Home). */
     suspend fun indexUnindexed(repository: DocumentRepository) {
+        if (!OcrManager.hasModels()) return
         repository.getDocumentsNeedingOcr().forEach { document ->
             runCatching { indexDocument(repository, document.id) }
         }

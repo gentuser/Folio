@@ -100,8 +100,17 @@ interface DocumentDao {
     )
     suspend fun updateOcrText(documentId: Long, ocrText: String)
 
-    /** Documenti mai indicizzati OCR: elaborati in background da Home/OcrIndexer. */
-    @Query("SELECT * FROM documents WHERE ocrIndexed = 0 ORDER BY updatedAt DESC")
+    /**
+     * Documenti da indicizzare OCR: mai elaborati, oppure gia' marcati
+     * ma con testo vuoto (indicizzati quando i modelli `tessdata`
+     * mancavano: riprovati finche' i modelli sono disponibili, vedi
+     * [OcrIndexer]). Un documento con testo non vuoto non viene mai
+     * riprovato.
+     */
+    @Query(
+        "SELECT * FROM documents WHERE ocrIndexed = 0 OR ocrText = '' " +
+            "ORDER BY updatedAt DESC"
+    )
     suspend fun getDocumentsNeedingOcr(): List<DocumentEntity>
 
     @Query("SELECT * FROM pages WHERE documentId = :documentId ORDER BY pageIndex ASC")

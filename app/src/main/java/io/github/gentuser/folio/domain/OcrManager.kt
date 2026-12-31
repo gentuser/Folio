@@ -26,13 +26,14 @@ import java.util.Locale
  * [OcrResult] (`lines` + `plainText`), quindi `OcrIndexer`,
  * `PdfExporter` e `CropEnhanceViewModel` non cambiano.
  *
- * I modelli `*.traineddata` (formato `tessdata_fast`) NON sono
- * inclusi nel repo: vanno forniti in `assets/tessdata/` (estratti
- * automaticamente in `filesDir/tessdata/`) oppure copiati
- * direttamente in `filesDir/tessdata/`. Senza modelli il risultato
- * e' vuoto e non crasha. Lingua: preferenza `language` in
- * Impostazioni, altrimenti locale di sistema; fallback a `eng`
- * se il modello della lingua richiesta manca localmente.
+ * I modelli `*.traineddata` (formato `tessdata_fast`, Apache-2.0) per
+ * le 6 lingue supportate sono inclusi in `assets/tessdata/` ed
+ * estratti automaticamente in `filesDir/tessdata/` al primo uso;
+ * possono essere sostituiti copiando file direttamente in
+ * `filesDir/tessdata/`. Senza modelli il risultato e' vuoto e non
+ * crasha. Lingua: preferenza `language` in Impostazioni, altrimenti
+ * locale di sistema; fallback a `eng` se il modello della lingua
+ * richiesta manca localmente.
  */
 object OcrManager {
 
@@ -57,6 +58,29 @@ object OcrManager {
     fun init(context: Context) {
         appContext = context.applicationContext
     }
+
+    /**
+     * True se in `filesDir/tessdata/` è presente almeno un modello
+     * `*.traineddata` (estrazione da `assets/tessdata/` inclusa).
+     * Senza modelli l'OCR restituisce sempre vuoto: i chiamanti che
+     * indicizzano documenti devono controllare prima di marcare il
+     * documento come indicizzato, altrimenti il documento resterebbe
+     * marcato `ocrIndexed` con testo vuoto anche dopo l'arrivo dei
+     * modelli (bug osservato on-device: documento con `ocrIndexed=1`
+     * e `ocrText` vuoto).
+     */
+    fun hasModels(): Boolean {
+        val context = appContext ?: return false
+        val tessdataDir = File(context.filesDir, TESSDATA_DIR)
+        extractTessdataFromAssets(context, tessdataDir)
+        return availableModels(tessdataDir).isNotEmpty()
+    }
+
+    /** Codici lingua dei modelli `*.traineddata` presenti in [tessdataDir]. */
+    private fun availableModels(tessdataDir: File): Set<String> =
+        tessdataDir.listFiles { file ->
+            file.isFile && file.name.endsWith(".traineddata")
+        }?.map { it.name.removeSuffix(".traineddata") }?.toSet().orEmpty()
 
     /**
      * Riconosce il testo nella [bitmap] (gia' orientata EXIF dal
@@ -106,9 +130,7 @@ object OcrManager {
         }
         val tessdataDir = File(context.filesDir, TESSDATA_DIR)
         extractTessdataFromAssets(context, tessdataDir)
-        val available = tessdataDir.listFiles { file ->
-            file.isFile && file.name.endsWith(".traineddata")
-        }?.map { it.name.removeSuffix(".traineddata") }?.toSet().orEmpty()
+        val available = availableModels(tessdataDir)
         if (available.isEmpty()) {
             Log.w(
                 TAG,

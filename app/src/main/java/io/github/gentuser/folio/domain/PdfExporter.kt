@@ -383,10 +383,15 @@ object PdfExporter {
             writeObject(encryptObjectNum) {
                 stageString(
                     it,
-                    "<< /Filter /Standard /V 1 /R ${PdfEncryption.REVISION} " +
+                    // /V 2 (non /V 1): /Length 128 con R=3 richiede V=2 e
+                    // chiave password da 16 byte nelle chiavi di oggetto.
+                    "<< /Filter /Standard /V 2 /R ${PdfEncryption.REVISION} " +
                         "/Length ${PdfEncryption.KEY_BITS} /P ${PdfEncryption.PERMISSIONS} " +
                         "/O <${PdfEncryption.hexOf(keyData.oValue)}> /U <${PdfEncryption.hexOf(keyData.uValue)}> " +
-                        "/EncryptMetadata true >>"
+                        // Con R=3 (RC4-128) i metadati non sono cifrabili:
+                        // /EncryptMetadata true e' rifiutato da PDFium e
+                        // Ghostscript pur essendo tollerato da pypdf/MuPDF.
+                        "/EncryptMetadata false >>"
                 )
             }
         }

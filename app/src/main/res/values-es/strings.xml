@@ -39,6 +39,10 @@
     <string name="workspace_receipts">Recibos</string>
     <string name="workspace_contracts">Contratos</string>
     <string name="workspace_notes">Notas</string>
+    <string name="tag_tax">Fiscal</string>
+    <string name="tag_warranty">Garantía</string>
+    <string name="tag_work">Trabajo</string>
+    <string name="tag_personal">Personal</string>
     <string name="empty_no_documents">Todavía no hay documentos</string>
     <string name="empty_no_results">No hay documentos para «%1$s»</string>
     <string name="gallery">Galería</string>

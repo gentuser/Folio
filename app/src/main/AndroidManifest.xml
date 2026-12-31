@@ -4,7 +4,9 @@
 
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.FLASHLIGHT" />
-    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <!-- Nessun READ_MEDIA_IMAGES: le importazioni usano il system
+         Photo Picker (PickVisualMedia) e i contratti SAF, senza
+         accesso alla libreria in background. -->
 
     <uses-feature
         android:name="android.hardware.camera"
@@ -16,11 +18,11 @@
         android:name="android.hardware.flash"
         android:required="false" />
 
+    <!-- Backup disabilitato: le scansioni (anche documenti d'identita')
+         non devono mai finire nel backup cloud del telefono. -->
     <application
         android:name=".FolioApplication"
-        android:allowBackup="true"
-        android:dataExtractionRules="@xml/data_extraction_rules"
-        android:fullBackupContent="@xml/backup_rules"
+        android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"

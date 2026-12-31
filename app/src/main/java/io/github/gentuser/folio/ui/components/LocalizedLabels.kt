@@ -3,6 +3,7 @@ package io.github.gentuser.folio.ui.components
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import io.github.gentuser.folio.R
 import io.github.gentuser.folio.data.model.IdDocumentType
 import io.github.gentuser.folio.data.model.PageFilter
@@ -76,3 +77,30 @@ fun IdDocumentType.secondLabelRes(): Int? = when (this) {
     IdDocumentType.GENERALE -> null
     else -> R.string.id_back
 }
+
+/**
+ * Risorsa localizzata per i nomi canonici delle aree predefinite.
+ * I nomi sono conservati in Room come stringhe italiane ("Generale",
+ * "Ricevute", ...) per non invalidare i riferimenti esistenti: solo
+ * la visualizzazione va tradotta. Null per aree create dall'utente.
+ */
+fun workspaceDisplayRes(name: String): Int? = when (name.lowercase()) {
+    "generale" -> R.string.workspace_general
+    "ricevute" -> R.string.workspace_receipts
+    "contratti" -> R.string.workspace_contracts
+    "note" -> R.string.workspace_notes
+    else -> null
+}
+
+/** Nome mostrato per un'area: predefinite localizzate, altre invariati. */
+@Composable
+fun workspaceDisplayName(name: String): String =
+    workspaceDisplayRes(name)?.let { stringResource(it) } ?: name
+
+/** Tag suggeriti nel dialog di salvataggio, localizzati. */
+val suggestedTagRes: List<Int> = listOf(
+    R.string.tag_tax,
+    R.string.tag_warranty,
+    R.string.tag_work,
+    R.string.tag_personal
+)

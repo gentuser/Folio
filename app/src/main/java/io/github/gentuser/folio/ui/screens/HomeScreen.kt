@@ -1183,16 +1183,11 @@ private fun DocumentCard(
     }
 }
 
-/** Nome mostrato per un'area: valori noti localizzati, gli altri invariati. */
+/** Nome mostrato per un'area: "Tutti" + predefinite localizzate. */
 @Composable
-private fun workspaceDisplayName(folder: String): String = when (folder) {
-    HomeViewModel.FOLDER_ALL -> stringResource(R.string.all)
-    "Generale" -> stringResource(R.string.workspace_general)
-    "Ricevute" -> stringResource(R.string.workspace_receipts)
-    "Contratti" -> stringResource(R.string.workspace_contracts)
-    "Note" -> stringResource(R.string.workspace_notes)
-    else -> folder
-}
+private fun workspaceDisplayName(folder: String): String =
+    if (folder == HomeViewModel.FOLDER_ALL) stringResource(R.string.all)
+    else io.github.gentuser.folio.ui.components.workspaceDisplayName(folder)
 
 private fun sortLabelRes(order: DocumentSortOrder): Int = when (order) {
     DocumentSortOrder.RECENT -> R.string.sort_recent

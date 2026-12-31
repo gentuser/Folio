@@ -121,16 +121,95 @@ class DocumentRepository(
 
     /**
      * Sposta un documento in un'altra area di lavoro (drag & drop o menu
-     * long-press). Aggiorna `folder` e `workspace` insieme. Ritorna `false`
-     * se il documento non esiste.
+     * long-press): sposta FISICAMENTE i file delle pagine e della
+     * miniatura nella cartella di destinazione, poi aggiorna
+     * `folder`/`workspace` e i percorsi relativi in transazione.
+     * Prima l'aggiornamento era solo in Room: i file restavano nella
+     * vecchia area e l'eliminazione di quest'ultima (per es. "vuota")
+     * cancellava le immagini del documento spostato.
+     * Ritorna `false` se il documento non esiste o lo spostamento fallisce,
+     * senza lasciare modifiche parziali su Room.
      */
-    suspend fun moveDocumentToWorkspace(documentId: Long, targetWorkspace: String): Boolean {
-        if (dao.getDocumentById(documentId) == null) return false
-        val target = WorkspaceUtils.normalizeWorkspace(targetWorkspace)
-        ensureWorkspaceEntity(target)
-        dao.updateWorkspace(documentId, target)
-        return true
-    }
+    suspend fun moveDocumentToWorkspace(documentId: Long, targetWorkspace: String): Boolean =
+        withContext(Dispatchers.IO) {
+            val document = dao.getDocumentById(documentId) ?: return@withContext false
+            val target = WorkspaceUtils.normalizeWorkspace(targetWorkspace)
+            if (target.equals(document.workspace, ignoreCase = true)) return@withContext true
+            ensureWorkspaceEntity(target)
+            val targetFolderName = folderNameForWorkspace(target)
+            val sourceEntity = runCatching { workspaceDao.getByDisplayName(document.workspace) }.getOrNull()
+            val oldSegments = listOfNotNull(
+                sourceEntity?.folderName,
+                folderNameForWorkspace(document.workspace),
+                WorkspaceUtils.sanitizeWorkspaceDir(document.workspace)
+            ).filter { it.isNotBlank() }.distinct()
+            val pages = dao.getPages(documentId)
+            val newPathByPageId = mutableMapOf<Long, Pair<String, String>>()
+            data class FileMove(val oldFile: File, val newFile: File)
+            val moves = mutableListOf<FileMove>()
+            fun addMove(oldPath: String, newPath: String) {
+                if (newPath != oldPath) {
+                    moves += FileMove(resolveStoredPath(oldPath), resolveStoredPath(newPath))
+                }
+            }
+            pages.forEach { page ->
+                val newOriginal = rewriteWorkspacePath(page.originalPath, oldSegments, targetFolderName)
+                val newProcessed = rewriteWorkspacePath(page.processedPath, oldSegments, targetFolderName)
+                newPathByPageId[page.id] = newOriginal to newProcessed
+                addMove(page.originalPath, newOriginal)
+                addMove(page.processedPath, newProcessed)
+            }
+            val newThumbnail = document.thumbnailPath?.let {
+                rewriteWorkspacePath(it, oldSegments, targetFolderName)
+            }
+            if (document.thumbnailPath != null && newThumbnail != document.thumbnailPath) {
+                addMove(document.thumbnailPath, newThumbnail!!)
+            }
+            val completed = mutableListOf<FileMove>()
+            for (move in moves) {
+                if (move.oldFile == move.newFile || !move.oldFile.exists()) continue
+                move.newFile.parentFile?.mkdirs()
+                move.oldFile.copyTo(move.newFile, overwrite = true)
+                if (!move.newFile.exists() || move.newFile.length() != move.oldFile.length()) {
+                    completed.reversed().forEach { done ->
+                        runCatching {
+                            done.newFile.copyTo(done.oldFile, overwrite = true)
+                            done.newFile.delete()
+                        }
+                    }
+                    return@withContext false
+                }
+                move.oldFile.delete()
+                completed += move
+            }
+            try {
+                database.withTransaction {
+                    newPathByPageId.forEach { (pageId, newPaths) ->
+                        pages.firstOrNull { it.id == pageId }?.let {
+                            dao.updatePage(it.copy(originalPath = newPaths.first, processedPath = newPaths.second))
+                        }
+                    }
+                    dao.updateWorkspace(documentId, target)
+                    if (document.thumbnailPath != null && newThumbnail != document.thumbnailPath) {
+                        // Rileggi la riga DOPO updateWorkspace: `document`
+                        // e' uno snapshot pre-spostamento e riscriverlo
+                        // azzererebbe folder/workspace appena aggiornati.
+                        dao.getDocumentById(documentId)?.let {
+                            dao.updateDocument(it.copy(thumbnailPath = newThumbnail))
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                completed.reversed().forEach { done ->
+                    runCatching {
+                        done.newFile.copyTo(done.oldFile, overwrite = true)
+                        done.newFile.delete()
+                    }
+                }
+                return@withContext false
+            }
+            true
+        }
 
     suspend fun setDocumentTags(documentId: Long, tags: Collection<String>) {
         dao.updateTags(documentId, WorkspaceUtils.joinTags(tags))
@@ -150,7 +229,16 @@ class DocumentRepository(
         workspace: String,
         tags: Collection<String>
     ) {
-        dao.updateWorkspace(documentId, WorkspaceUtils.normalizeWorkspace(workspace))
+        val target = WorkspaceUtils.normalizeWorkspace(workspace)
+        val current = dao.getDocumentById(documentId)
+        // Cambio di area: sposta anche i file, non solo i campi Room
+        // (vedi moveDocumentToWorkspace). Se lo spostamento fallisce,
+        // non si cambia l'area ma si aggiornano comunque i tag.
+        if (current != null && !target.equals(current.workspace, ignoreCase = true)) {
+            moveDocumentToWorkspace(documentId, target)
+        } else if (current == null) {
+            dao.updateWorkspace(documentId, target)
+        }
         dao.updateTags(documentId, WorkspaceUtils.joinTags(tags))
     }
 
@@ -372,6 +460,14 @@ class DocumentRepository(
                                 )
                             }
                         }
+                        // Miniatura: va spostata come le pagine, altrimenti
+                        // la rimozione della directory la cancellerebbe.
+                        document.thumbnailPath?.let { thumb ->
+                            val newThumb = rewriteWorkspacePath(thumb, oldSegments, targetFolderName)
+                            if (newThumb != thumb) {
+                                moves += FileMove(resolveStoredPath(thumb), resolveStoredPath(newThumb))
+                            }
+                        }
                     }
                     val completed = mutableListOf<FileMove>()
                     for (move in moves) {
@@ -422,10 +518,21 @@ class DocumentRepository(
                     documents.forEach { document -> deleteDocumentWithPages(document.id) }
                     workspaceDao.deleteById(entity.id)
                 }
-                // Directory dell'area (layout corrente e legacy), ora vuote.
-                File(workspacesBaseDir(), entity.folderName).deleteRecursively()
-                File(workspacesBaseDir(), WorkspaceUtils.sanitizeWorkspaceDir(entity.displayName))
-                    .deleteRecursively()
+                // Directory dell'area (layout corrente e legacy), ora vuote:
+                // rimossa SOLO se nessuna pagina/miniatura residua la
+                // referenzia (difesa contro file rimasti in un'area da
+                // spostamenti eseguiti prima del fix di moveDocumentToWorkspace).
+                val referencedSegments = dao.getAllPages().flatMap {
+                    listOf(it.originalPath, it.processedPath)
+                } + dao.getAllDocuments().mapNotNull { it.thumbnailPath }
+                listOf(entity.folderName, WorkspaceUtils.sanitizeWorkspaceDir(entity.displayName))
+                    .distinct()
+                    .forEach { segment ->
+                        val dir = File(workspacesBaseDir(), segment)
+                        if (referencedSegments.none { it.contains("workspaces/$segment/") }) {
+                            dir.deleteRecursively()
+                        }
+                    }
                 true
             } catch (e: Exception) {
                 false
@@ -746,6 +853,25 @@ class DocumentRepository(
 
     fun processedFile(documentId: Long, pageIndex: Int, workspace: String?): File =
         File(documentDir(documentId, workspace), "page_$pageIndex.jpg")
+
+    /**
+     * Nuovo file processato con nome UNIVOCO per pagina
+     * (`page_<uuid>.jpg`): il nome NON dipende da `pageIndex`, che
+     * dopo cancellazioni/riordinamenti puo' collidere con il file di
+     * un'altra pagina viva (es. cancellata A, aggiunta pagina ->
+     * `page_2.jpg` sovrascriveva C). Ogni scrittura di una pagina
+     * nuova deve passare da qui; le modifiche di una pagina esistente
+     * devono invece riusare il suo `processedPath` corrente.
+     */
+    fun newProcessedFile(documentId: Long, workspace: String?): File =
+        File(documentDir(documentId, workspace), "page_${UUID.randomUUID()}.jpg")
+
+    /**
+     * Nuovo file originale con nome univoco (`original_<uuid>.jpg`),
+     * con la stessa ragione di [newProcessedFile].
+     */
+    fun newOriginalFile(documentId: Long, workspace: String?): File =
+        File(documentDir(documentId, workspace), "original_${UUID.randomUUID()}.jpg")
 
     /** File PDF esportato, pronto per FileProvider / Share Sheet. */
     fun exportFile(title: String): File {

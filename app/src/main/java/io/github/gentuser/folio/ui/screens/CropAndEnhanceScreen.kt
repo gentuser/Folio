@@ -1075,7 +1075,7 @@ fun SavePdfDialog(
                         FilterChip(
                             selected = selectedWorkspace == workspace,
                             onClick = { selectedWorkspace = workspace },
-                            label = { Text(workspace) }
+                            label = { Text(io.github.gentuser.folio.ui.components.workspaceDisplayName(workspace)) }
                         )
                     }
                     FilterChip(
@@ -1089,7 +1089,8 @@ fun SavePdfDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
                 ) {
-                    io.github.gentuser.folio.data.model.WorkspaceUtils.SUGGESTED_TAGS.forEach { tag ->
+                    io.github.gentuser.folio.ui.components.suggestedTagRes.forEach { resId ->
+                        val tag = stringResource(resId)
                         FilterChip(
                             selected = selectedTags.any { it.equals(tag, ignoreCase = true) },
                             onClick = {

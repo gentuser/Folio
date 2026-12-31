@@ -257,7 +257,36 @@ private fun CameraScreenContent(
 
     var isBinding by remember { mutableStateOf(true) }
     var camera by remember { mutableStateOf<Camera?>(null) }
+    var hasFlashUnit by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    // Torcia: applica lo stato richiesto alla CameraX corrente, senza
+    // ri-binding, e registra gli esiti (enableTorch e' asincrono e
+    // fallisce in silenzio se il dispositivo non ha flash o la camera
+    // non e' pronta).
+    fun setTorch(on: Boolean) {
+        val current = camera ?: return
+        val future = runCatching { current.cameraControl.enableTorch(on) }
+            .getOrElse { error ->
+                Log.w("CameraScreen", "enableTorch($on) non avviato", error)
+                return
+            }
+        future.addListener(
+            Runnable {
+                runCatching {
+                    if (future.isCancelled) {
+                        Log.w("CameraScreen", "enableTorch($on) annullato")
+                    } else {
+                        future.get() // solleva se la richiesta e' fallita
+                        Log.d("CameraScreen", "Torcia ${if (on) "ON" else "OFF"}")
+                    }
+                }.onFailure { error ->
+                    Log.w("CameraScreen", "enableTorch($on) fallito", error)
+                }
+            },
+            ContextCompat.getMainExecutor(context)
+        )
+    }
 
     val imageCapture = remember {
         ImageCapture.Builder()
@@ -373,7 +402,9 @@ private fun CameraScreenContent(
                         .addUseCase(imageCapture)
                         .build()
                 )
-                camera?.let { if (flashState.value) it.cameraControl.enableTorch(true) }
+                hasFlashUnit = runCatching { camera?.cameraInfo?.hasFlashUnit() == true }
+                    .getOrDefault(false)
+                if (flashState.value && hasFlashUnit) setTorch(true)
                 isBinding = false
             } catch (e: Exception) {
                 Log.e("CameraScreen", "Bind failed", e)
@@ -491,7 +522,22 @@ private fun CameraScreenContent(
                             Text(stringResource(R.string.done))
                         }
                     }
-                    IconButton(onClick = { viewModel.toggleFlash() }) {
+                    // Flash (torcia) in modalita' acquisizione: visibile
+                    // solo se la camera ha un'unita' flash; evidenziato
+                    // quando acceso, cosi' lo stato e' leggibile a colpo
+                    // d'occhio oltre che dall'icona.
+                    IconButton(
+                        onClick = { viewModel.toggleFlash() },
+                        enabled = hasFlashUnit,
+                        colors = if (isFlashOn) {
+                            androidx.compose.material3.IconButtonDefaults.iconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        } else {
+                            androidx.compose.material3.IconButtonDefaults.iconButtonColors()
+                        }
+                    ) {
                         Icon(
                             if (isFlashOn) Icons.Filled.FlashOn else Icons.Filled.FlashOff,
                             contentDescription = stringResource(R.string.flash)
@@ -529,7 +575,7 @@ private fun CameraScreenContent(
 
             // Torcia applicata senza ri-binding quando il toggle cambia.
             LaunchedEffect(isFlashOn) {
-                camera?.let { if (isFlashOn) it.cameraControl.enableTorch(true) else it.cameraControl.enableTorch(false) }
+                if (hasFlashUnit) setTorch(isFlashOn)
             }
 
             // Overlay: in modalita' fronte/retro, scrim scuro con "buco"

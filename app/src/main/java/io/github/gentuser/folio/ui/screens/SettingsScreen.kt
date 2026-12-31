@@ -386,7 +386,7 @@ fun SettingsScreen(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    stat.displayName,
+                                    io.github.gentuser.folio.ui.components.workspaceDisplayName(stat.displayName),
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.weight(1f)
@@ -591,7 +591,7 @@ stringResource(R.string.signature_intro)
     deleteTarget?.takeIf { it.documentCount == 0 }?.let { stat ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
-            title = { Text(stringResource(R.string.delete_workspace_title, stat.displayName)) },
+            title = { Text(stringResource(R.string.delete_workspace_title, io.github.gentuser.folio.ui.components.workspaceDisplayName(stat.displayName))) },
             text = {
                 Text(stringResource(R.string.delete_empty_workspace_message))
             },
@@ -616,7 +616,7 @@ stringResource(R.string.signature_intro)
     deleteTarget?.takeIf { it.documentCount > 0 }?.let { stat ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
-            title = { Text(stringResource(R.string.workspace_not_empty_title, stat.displayName)) },
+            title = { Text(stringResource(R.string.workspace_not_empty_title, io.github.gentuser.folio.ui.components.workspaceDisplayName(stat.displayName))) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.workspace_not_empty_message, stat.documentCount))
@@ -652,7 +652,7 @@ stringResource(R.string.signature_intro)
             title = { Text(stringResource(R.string.confirm_final_deletion)) },
             text = {
                 Text(
-stringResource(R.string.confirm_final_deletion_message, stat.displayName, stat.documentCount)
+stringResource(R.string.confirm_final_deletion_message, io.github.gentuser.folio.ui.components.workspaceDisplayName(stat.displayName), stat.documentCount)
                 )
             },
             confirmButton = {

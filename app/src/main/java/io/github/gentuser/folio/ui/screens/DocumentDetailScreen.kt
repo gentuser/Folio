@@ -292,7 +292,7 @@ fun DocumentDetailScreen(
             }
             uiState.document?.let { document ->
                 Text(
-                    "${pluralStringResource(R.plurals.pages_count, document.pageCount, document.pageCount)} · ${document.folder}",
+                    "${pluralStringResource(R.plurals.pages_count, document.pageCount, document.pageCount)} · ${io.github.gentuser.folio.ui.components.workspaceDisplayName(document.folder)}",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp)

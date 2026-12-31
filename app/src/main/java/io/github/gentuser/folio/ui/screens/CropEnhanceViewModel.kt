@@ -1027,14 +1027,22 @@ class CropEnhanceViewModel(
             val index = pageIndexOf(pageIdArg)
             val existing = repository.getDocumentById(documentIdArg)
             val ws = existing?.workspace?.takeIf { it.isNotBlank() } ?: workspace
-            val processedDest = repository.processedFile(documentIdArg, index, ws)
+            // Riusa i file della pagina esistente: derivare il nome da
+            // `index` sovrascriveva il file di un'altra pagina dopo un
+            // riordinamento (es. A spostata dopo B -> salvataggio di A
+            // cancellava B). Nome univoco solo se la riga manca.
+            val existingPage = repository.getPages(documentIdArg)
+                .firstOrNull { it.id == pageIdArg }
+            val processedDest = existingPage?.let { repository.resolveStoredPath(it.processedPath) }
+                ?: repository.newProcessedFile(documentIdArg, ws)
             File(page.processedPath).let { if (it.absolutePath != processedDest.absolutePath) it.copyTo(processedDest, overwrite = true) }
             repository.updatePage(
                 PageEntity(
                     id = pageIdArg,
                     documentId = documentIdArg,
                     pageIndex = index,
-                    originalPath = repository.storedPath(repository.originalFile(documentIdArg, index, ws)),
+                    originalPath = existingPage?.originalPath
+                        ?: repository.storedPath(repository.newOriginalFile(documentIdArg, ws)),
                     processedPath = repository.storedPath(processedDest),
                     filter = page.filter,
                     format = page.format,
@@ -1059,13 +1067,16 @@ class CropEnhanceViewModel(
             repository.updateDocumentWorkspaceAndTags(documentId, workspace, tags)
         }
         val ws = repository.getDocumentById(documentId)?.workspace ?: workspace
-        var nextIndex = repository.getPages(documentId).size
+        // pageIndex: massimo esistente + 1 (non la dimensione: dopo una
+        // cancellazione la dimensione ricollide con un indice vivo).
+        // I nomi file sono univoci (UUID) e non dipendono dall'indice.
+        var nextIndex = (repository.getPages(documentId).maxOfOrNull { it.pageIndex } ?: -1) + 1
         pages.forEach { page ->
-            val processedDest = repository.processedFile(documentId, nextIndex, ws)
+            val processedDest = repository.newProcessedFile(documentId, ws)
             File(page.processedPath).let {
                 if (it.absolutePath != processedDest.absolutePath) it.copyTo(processedDest, overwrite = true)
             }
-            val originalDest = repository.originalFile(documentId, nextIndex, ws)
+            val originalDest = repository.newOriginalFile(documentId, ws)
             page.originalPath?.let { path ->
                 val original = repository.resolveStoredPath(path)
                 if (original.exists() && original.absolutePath != originalDest.absolutePath) {
@@ -1123,9 +1134,10 @@ class CropEnhanceViewModel(
                 }
                 val existingPages = repository.getPages(documentId)
                 val pageIndex = if (pageIdArg != -1L) {
-                    existingPages.firstOrNull { it.id == pageIdArg }?.pageIndex ?: existingPages.size
+                    existingPages.firstOrNull { it.id == pageIdArg }?.pageIndex
+                        ?: (existingPages.maxOfOrNull { it.pageIndex } ?: -1) + 1
                 } else {
-                    existingPages.size
+                    (existingPages.maxOfOrNull { it.pageIndex } ?: -1) + 1
                 }
 
                 val processed = withContext(Dispatchers.IO) {
@@ -1148,22 +1160,35 @@ class CropEnhanceViewModel(
                     flattened
                 }
                 val ws = repository.getDocumentById(documentId)?.workspace
-                val processedFile = repository.processedFile(documentId, pageIndex, ws)
+                // Pagina esistente: scrivi sul suo file corrente (nome
+                // univoco assegnato alla creazione). Pagina nuova: nome
+                // univoco UUID, mai derivato da pageIndex (collisione dopo
+                // cancellazioni/riordinamenti).
+                val existingPage = if (pageIdArg != -1L) {
+                    repository.getPages(documentId).firstOrNull { it.id == pageIdArg }
+                } else {
+                    null
+                }
+                val processedFile = existingPage?.let { repository.resolveStoredPath(it.processedPath) }
+                    ?: repository.newProcessedFile(documentId, ws)
                 ImageProcessor.saveBitmapJpeg(stamped, processedFile, quality = 95)
 
                 // Conserva l'originale nel percorso del documento (solo per pagine nuove).
+                var originalPath = existingPage?.originalPath
                 if (pageIdArg == -1L) {
-                    val originalDest = repository.originalFile(documentId, pageIndex, ws)
+                    val originalDest = repository.newOriginalFile(documentId, ws)
                     if (sourceFile.absolutePath != originalDest.absolutePath) {
                         sourceFile.copyTo(originalDest, overwrite = true)
                     }
+                    originalPath = repository.storedPath(originalDest)
                 }
 
                 val page = PageEntity(
                     id = pageIdArg.takeIf { it != -1L } ?: 0,
                     documentId = documentId,
                     pageIndex = pageIndex,
-                    originalPath = repository.storedPath(repository.originalFile(documentId, pageIndex, ws)),
+                    originalPath = originalPath
+                        ?: repository.storedPath(repository.newOriginalFile(documentId, ws)),
                     processedPath = repository.storedPath(processedFile),
                     filter = state.filter,
                     format = state.format,

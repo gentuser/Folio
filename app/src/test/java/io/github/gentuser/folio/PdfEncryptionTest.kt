@@ -58,7 +58,8 @@ class PdfEncryptionTest {
     @Test
     fun `objectKey differs by object and generation and stays 16 bytes`() {
         val key = PdfEncryption.passwordKey("pw", ByteArray(32), ByteArray(16))
-        assertEquals(10, PdfEncryption.objectKey(key, 5).size)
+        // /V 2 / 128 bit: chiave di oggetto da 16 byte (algoritmo 3.1).
+        assertEquals(16, PdfEncryption.objectKey(key, 5).size)
         assertNotEquals(PdfEncryption.objectKey(key, 5), PdfEncryption.objectKey(key, 6))
         assertNotEquals(PdfEncryption.objectKey(key, 5, 0), PdfEncryption.objectKey(key, 5, 1))
         assertArrayEquals(PdfEncryption.objectKey(key, 5), PdfEncryption.objectKey(key, 5))
@@ -81,7 +82,7 @@ class PdfEncryptionTest {
             password = "segreta"
         )
         val text = out.toByteArray().toString(Charsets.ISO_8859_1)
-        assertTrue(text.contains("/Filter /Standard /V 1 /R 3"))
+        assertTrue(text.contains("/Filter /Standard /V 2 /R 3"))
         assertTrue(text.contains("/Length 128"))
         assertTrue(text.contains("/Encrypt"))
         assertTrue(text.contains("/ID [<"))

@@ -170,7 +170,7 @@ class ImportManager(
                 for (pageIndex in 0 until renderer.pageCount) {
                     renderer.openPage(pageIndex).use { page ->
                         val rendered = renderPage(page, quality.maxDimension)
-                        val dest = repository.processedFile(documentId, pageIndex, workspace)
+                        val dest = repository.newProcessedFile(documentId, workspace)
                         ImageProcessor.saveBitmapJpeg(rendered, dest, quality = 85)
                         rendered.recycle()
                         repository.addPage(
@@ -228,9 +228,9 @@ class ImportManager(
             copyDocumentFile(file, temp)
             val decoded = ImageProcessor.decodeSampledBitmapFromFile(temp, quality.maxDimension)
                 ?: error("Impossibile leggere ${file.name}")
-            val originalDest = repository.originalFile(documentId, index, workspace)
+            val originalDest = repository.newOriginalFile(documentId, workspace)
             ImageProcessor.saveBitmapJpeg(decoded, originalDest, quality = 95)
-            val processedDest = repository.processedFile(documentId, index, workspace)
+            val processedDest = repository.newProcessedFile(documentId, workspace)
             ImageProcessor.saveBitmapJpeg(decoded, processedDest, quality = quality.jpegQuality)
             val orientation = if (decoded.width >= decoded.height) {
                 DocumentOrientation.LANDSCAPE

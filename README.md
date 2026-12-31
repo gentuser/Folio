@@ -170,10 +170,11 @@ ZXing Core — no ML Kit, no Play Services, no Firebase, no analytics.
   (JitPack, Apache-2.0), guarded by a `Mutex` around `TessBaseAPI`.
   Pages are indexed in the background after saving; Home search matches
   the recognized text. Language follows the app language
-  (it/en/fr/es/pt/de, `eng` fallback); `tessdata_fast` models are not
-  bundled — place `*.traineddata` in `assets/tessdata/` (extracted to
-  `filesDir/tessdata/`) or in `filesDir/tessdata/` directly, otherwise
-  OCR returns empty results (never crashes).
+  (it/en/fr/es/pt/de, `eng` fallback). `tessdata_fast` models for all
+  six languages are bundled in `assets/tessdata/` (Apache-2.0) and
+  extracted to `filesDir/tessdata/` on first use; a document is only
+  marked as OCR-indexed once models are actually available, so a
+  missing-model run never poisons later indexing.
 - **Automatic tags** from an IT/EN keyword table (pay slip, invoice,
   contract, licence, passport, receipt, bill, warranty, travel, …),
   applied only when the document has no user-chosen tags.
@@ -237,7 +238,8 @@ ZXing Core — no ML Kit, no Play Services, no Firebase, no analytics.
   session temporary files. Paths are stored relative to `filesDir`.
 - Room database `docuflow.db` (version 5) with explicit,
   non-destructive migrations only — no `fallbackToDestructiveMigration`.
-  `android:allowBackup="true"`.
+  `android:allowBackup="false"` (le scansioni, anche documenti
+  d'identità, non devono finire nel backup cloud del telefono).
 
 ## Tech stack
 

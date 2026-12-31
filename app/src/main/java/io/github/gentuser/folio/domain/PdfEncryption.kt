@@ -105,16 +105,21 @@ object PdfEncryption {
     }
 
     /**
-     * Chiave specifica di oggetto (algoritmo 3.1): per `/V 1` si usano i
-     * primi 5 byte della chiave password, più oggetto (3 byte) e
-     * generazione (2 byte) in little-endian; MD5 e primi 10 byte.
+     * Chiave specifica di oggetto (algoritmo 3.1, `/V 2` / 128 bit): si
+     * usa l'INTERA chiave password (16 byte), più oggetto (3 byte) e
+     * generazione (2 byte) in little-endian; MD5 e primi
+     * `min(16, n + 5)` byte del digest, dove `n` è la lunghezza della
+     * chiave password (per 128 bit: 16 byte). Usare solo i primi 5 byte
+     * della chiave e troncare a 10 è la variante `/V 1` (40 bit) e fa
+     * rifiutare il file a PDFium, MuPDF e qpdf quando il dizionario
+     * dichiara `/Length 128` (verificato on-device e con lettori host).
      */
     fun objectKey(passwordKey: ByteArray, objectNumber: Int, generation: Int = 0): ByteArray {
         val digest = MessageDigest.getInstance("MD5")
-        digest.update(passwordKey.copyOf(5))
+        digest.update(passwordKey)
         digest.update(byteArrayOf((objectNumber and 0xFF).toByte(), ((objectNumber shr 8) and 0xFF).toByte(), ((objectNumber shr 16) and 0xFF).toByte()))
         digest.update(byteArrayOf((generation and 0xFF).toByte(), ((generation shr 8) and 0xFF).toByte()))
-        return digest.digest().copyOf(10)
+        return digest.digest().copyOf(minOf(16, passwordKey.size + 5))
     }
 
     /** RC4 (algoritmo 3.6): cifratura e decifratura sono la stessa operazione. */
