@@ -34,8 +34,14 @@ object OcrFields {
     private val ibanRegex = Regex(
         """\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){3,7}(?:[ ]?[A-Z0-9]{1,3})?\b"""
     )
-    private val fiscalCodeRegex = Regex(
-        """\b[A-Z]{6}\d{2}[ABCDEHLMPRSTV]\d{2}[A-Z]\d{3}[A-Z]\b"""
+    // Candidato permissivo per il codice fiscale: Tesseract lo legge
+    // spesso con spazi/dividi tra i gruppi, in minuscolo o con
+    // caratteri confusi (O/0, I/1, S/5). La forma esatta (struttura,
+    // omocodia e carattere di controllo) e' verificata in
+    // [normalizeFiscalCodeCandidate]: un candidato che non si
+    // normalizza a un codice valido viene scartato.
+    private val fiscalCodeCandidateRegex = Regex(
+        """(?i)(?<![A-Za-z0-9|])[A-Za-z0-9|](?:[ .\-]?[A-Za-z0-9|]){15}(?![A-Za-z0-9|])"""
     )
     private val isoDateRegex = Regex("""\b(\d{4})-(\d{1,2})-(\d{1,2})\b""")
     private val numericDateRegex = Regex(
@@ -92,8 +98,10 @@ object OcrFields {
             val compact = m.value.replace(" ", "")
             if (isValidIban(compact)) add(Category.IBAN, compact, m.value, m.range.first, m.range.last + 1)
         }
-        fiscalCodeRegex.findAll(text).forEach { m ->
-            if (isValidFiscalCode(m.value)) add(Category.FISCAL_CODE, m.value, m.value, m.range.first, m.range.last + 1)
+        fiscalCodeCandidateRegex.findAll(text).forEach { m ->
+            normalizeFiscalCodeCandidate(m.value)?.let { normalized ->
+                add(Category.FISCAL_CODE, normalized, normalized, m.range.first, m.range.last + 1)
+            }
         }
         isoDateRegex.findAll(text).forEach { m ->
             val (y, mo, d) = Triple(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt())
@@ -168,9 +176,75 @@ object OcrFields {
         return remainder == 1
     }
 
-    /** Carattere di controllo del codice fiscale italiano. */
-    fun isValidFiscalCode(code: String): Boolean {
+    /** Lettere di omocodia -> cifra corrispondente (posizioni numeriche). */
+    private val omocodiaDigits = mapOf(
+        'A' to '0', 'B' to '1', 'C' to '2', 'D' to '3', 'E' to '4',
+        'H' to '5', 'L' to '6', 'M' to '7', 'N' to '8', 'P' to '9'
+    )
+    private val monthLetters = "ABCDEHLMPRSTV"
+    /** Posizioni numeriche del codice: anno (6, 7), giorno (9, 10), progressivo (12..14). */
+    private val digitPositions = setOf(6, 7, 9, 10, 12, 13, 14)
+
+    /**
+     * Normalizza un candidato OCR (spazi/dividi, minuscole, caratteri
+     * confusi) a un codice fiscale valido, o `null` se non si
+     * normalizza. Accetta solo se struttura e carattere di controllo
+     * tornano: la correzione posizionale e' applicata una sola volta
+     * e il risultato corretto deve comunque validare.
+     */
+    fun normalizeFiscalCodeCandidate(raw: String): String? {
+        val compact = raw.filter { it != ' ' && it != '\t' && it != '.' && it != '-' }
+            .uppercase(Locale.ROOT)
+        if (compact.length != 16) return null
+        if (hasFiscalCodeStructure(compact) && isValidFiscalCode(compact)) return compact
+        val corrected = correctFiscalCode(compact)
+        if (corrected != compact && hasFiscalCodeStructure(corrected) && isValidFiscalCode(corrected)) {
+            return corrected
+        }
+        return null
+    }
+
+    /** Correzioni OCR per posizione: cifre in posizioni di lettera e viceversa. */
+    private fun correctFiscalCode(code: String): String = buildString(code.length) {
+        for ((i, c) in code.withIndex()) {
+            append(if (i in digitPositions) {
+                when (c) {
+                    'O' -> '0'; 'I', 'L', '|' -> '1'; 'S' -> '5'
+                    'B' -> '8'; 'Z' -> '2'; 'G' -> '6'
+                    else -> c
+                }
+            } else {
+                when (c) {
+                    '0' -> 'O'; '1' -> 'I'; '5' -> 'S'; '8' -> 'B'
+                    else -> c
+                }
+            })
+        }
+    }
+
+    private fun hasFiscalCodeStructure(code: String): Boolean {
         if (code.length != 16) return false
+        for ((i, c) in code.withIndex()) {
+            val ok = when {
+                i in digitPositions -> c.isDigit() || c in omocodiaDigits
+                i == 8 -> c in monthLetters
+                else -> c in 'A'..'Z'
+            }
+            if (!ok) return false
+        }
+        return true
+    }
+
+    /**
+     * Carattere di controllo del codice fiscale italiano, con
+     * supporto omocodia: le lettere di omocodia nelle posizioni
+     * numeriche sono sostituite con le cifre corrispondenti prima
+     * del calcolo (convenzione ufficiale); si accetta anche il
+     * calcolo trattandole come lettere, perche' alcune fonti
+     * applicano la sostituzione solo dopo.
+     */
+    fun isValidFiscalCode(code: String): Boolean {
+        if (!hasFiscalCodeStructure(code)) return false
         val evenValues = mapOf(
             '0' to 0, '1' to 1, '2' to 2, '3' to 3, '4' to 4, '5' to 5, '6' to 6, '7' to 7, '8' to 8, '9' to 9,
             'A' to 0, 'B' to 1, 'C' to 2, 'D' to 3, 'E' to 4, 'F' to 5, 'G' to 6, 'H' to 7, 'I' to 8, 'J' to 9,
@@ -183,14 +257,20 @@ object OcrFields {
             'K' to 2, 'L' to 4, 'M' to 18, 'N' to 20, 'O' to 11, 'P' to 3, 'Q' to 6, 'R' to 8, 'S' to 9,
             'T' to 13, 'U' to 16, 'V' to 19, 'W' to 22, 'X' to 25, 'Y' to 24, 'Z' to 23
         )
-        var sum = 0
-        for (i in 0 until 15) {
-            val c = code[i]
-            val v = if (i % 2 == 0) oddValues[c] else evenValues[c]
-            if (v == null) return false
-            sum += v
+        fun checkChar(first15: String): Char {
+            var sum = 0
+            for (i in 0 until 15) {
+                val v = (if (i % 2 == 0) oddValues else evenValues)[first15[i]] ?: return '\u0000'
+                sum += v
+            }
+            return 'A' + (sum % 26)
         }
-        val expected = ('A' + (sum % 26)).toString()
-        return code[15].toString() == expected
+        if (checkChar(code.substring(0, 15)) == code[15]) return true
+        val deOmocodia = buildString(15) {
+            for ((i, c) in code.withIndex()) {
+                if (i < 15) append(if (i in digitPositions) omocodiaDigits[c] ?: c else c)
+            }
+        }
+        return deOmocodia != code.substring(0, 15) && checkChar(deOmocodia) == code[15]
     }
 }

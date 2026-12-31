@@ -65,6 +65,60 @@ class OcrFieldsTest {
     }
 
     @Test
+    fun extractsFiscalCodeWithSpacesHyphensAndLowercase() {
+        assertEquals(
+            "RSSMRA85T10A456V",
+            OcrFields.extract("Codice fiscale: RSSM RA85 T10A 456V").single().copyValue
+        )
+        assertEquals(
+            "RSSMRA85T10A456V",
+            OcrFields.extract("rssmra-85t10-a456-v").single().copyValue
+        )
+    }
+
+    @Test
+    fun extractsFiscalCodeWithOmocodia() {
+        // Giorno 10 -> 1A e progressivo 456 -> 45L: il carattere di
+        // controllo resta quello calcolato sulle cifre originali.
+        assertEquals(
+            "RSSMRA85T1AA456V",
+            OcrFields.extract("RSSMRA85T1AA456V").single().copyValue
+        )
+        assertEquals(
+            "RSSMRA85T10A45LV",
+            OcrFields.extract("RSSMRA85T10A45LV").single().copyValue
+        )
+    }
+
+    @Test
+    fun extractsFiscalCodeWithOcrConfusions() {
+        // S per 5 nell'anno, G per 6 nel progressivo, 0 per O nel
+        // carattere di controllo: accettati solo se la correzione
+        // posizionale rende il codice valido.
+        assertEquals(
+            "RSSMRA85T10A456V",
+            OcrFields.extract("RSSMRA8ST10A456V").single().copyValue
+        )
+        assertEquals(
+            "RSSMRA85T10A456V",
+            OcrFields.extract("RSSMRA85T10A45GV").single().copyValue
+        )
+        assertEquals(
+            "RSSMRA85T10A019O",
+            OcrFields.extract("RSSMRA85T10A0190").single().copyValue
+        )
+    }
+
+    @Test
+    fun rejectsSpacedOrConfusedFiscalCodeWithWrongCheckChar() {
+        assertTrue(OcrFields.extract("RSSM RA85 T10A 456X").isEmpty())
+        assertTrue(OcrFields.extract("RSSMRA8ST10A456X").isEmpty())
+        assertTrue(OcrFields.extract("ABCDEFGHIJKLMNOP").isEmpty())
+        assertFalse(OcrFields.isValidFiscalCode("RSSMRA85T10A456X"))
+        assertTrue(OcrFields.isValidFiscalCode("RSSMRA85T1AA456V"))
+    }
+
+    @Test
     fun isValidIbanKnownExamples() {
         assertTrue(OcrFields.isValidIban("DE89370400440532013000"))
         assertFalse(OcrFields.isValidIban("DE88370400440532013000"))
