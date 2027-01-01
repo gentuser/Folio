@@ -44,12 +44,18 @@ class SettingsViewModel(
         refresh()
     }
 
+    /** Primo caricamento completato: i refresh successivi non devono
+     *  mostrare lo spinner, altrimenti la schermata si smonta e lo
+     *  scroll azzerato a ogni toggle/azione. */
+    private var hasLoaded = false
+
     fun refresh(keepStatus: Boolean = false) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true) }
+            if (!hasLoaded) _uiState.update { it.copy(isLoading = true) }
             runCatching {
                 repository.getWorkspaceStats()
             }.onSuccess { stats ->
+                hasLoaded = true
                 _uiState.update {
                     it.copy(
                         isLoading = false,
