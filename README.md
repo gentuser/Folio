@@ -8,6 +8,8 @@ with no account and no cloud.
 **100% FOSS and fully offline.** OCR uses Tesseract and barcode detection uses
 ZXing Core — no ML Kit, no Play Services, no Firebase, no analytics.
 
+Current release: **1.1.1** (`versionCode` 3).
+
 ## Features
 
 ### Scanning and capture
@@ -19,6 +21,9 @@ ZXing Core — no ML Kit, no Play Services, no Firebase, no analytics.
   **A4 portrait** (default), **A4 landscape**, **Letter**, and **Free**
   (full-screen with a safety margin). The guide is always centered inside
   the actual preview rectangle and respects the chosen aspect ratio.
+  The selected guide format and the auto-capture toggle are preserved
+  when returning from the editor, so the camera reopens exactly as it
+  was left.
 - **Front / Back mode** for identity documents, with a guided two-step
   flow (`Step 1/2 — FRONT`, `Step 2/2 — BACK`), per-slot thumbnails, and a
   **Generate sheet** action that composes front and back onto a single
@@ -33,8 +38,9 @@ ZXing Core — no ML Kit, no Play Services, no Firebase, no analytics.
 - **Add a page** to an existing document from the document grid: the
   camera opens directly, and **Save** appends the page to the document
   immediately — no PDF name, workspace, or tag prompt.
-- **Auto-capture** (document mode, toggleable): `ImageAnalysis` detects
-  the sheet with the same corner detection as the editor and captures
+- **Auto-capture** (document mode, **off by default** — enable it
+  explicitly with the camera toggle): `ImageAnalysis` detects the
+  sheet with the same corner detection as the editor and captures
   only after ~700 ms of stability (corners within 1.2 %, sufficient
   area and sharpness), with a status banner and progress indicator.
   Falls back to the manual shutter at any time.
@@ -66,15 +72,27 @@ ZXing Core — no ML Kit, no Play Services, no Firebase, no analytics.
   proportions). Changing the format never moves or resizes the crop
   corners, and the PDF writer centers/fits the image on a white page
   without stretching it.
-- **OCR text copy** from the current page preview.
 - **Watermark**: optional diagonal semi-transparent text, visible live in
   the preview and fused at save time (default: *"Valid copy only on
-  `<date>`"*), with editable text.
+  `<date>`"*), with editable text. In the editor it is a prominent
+  large toggle button (primary with a check when active) sitting above
+  the OCR actions, so enabling it never pushes them out of view.
+- **OCR actions in the editor**: **Copy text (OCR)** copies the current
+  page's recognized text, **Extract OCR data** opens the structured-field
+  sheet (see *OCR data extraction* below), and **Retake capture** discards
+  the current page (behind the unsaved-changes guard) and reopens the
+  camera, preserving any already-captured pending pages.
 - **Unsaved-changes guard**: **Finito** (always visible, immediately after
   import) and Back (arrow or system button) ask *"Save changes?"* whenever
   there are unsaved changes — or, for a brand-new import, until the first
   successful save. The dialog offers three actions: **Cancel exit**
   (stay in the editor), **Discard**, and **Save** (saves, then exits).
+  The requested destination is remembered across the save, and exit
+  behaviour depends on how the editor was entered: Back returns to the
+  previous screen (camera with preserved state, viewer, or detail
+  grid), while **Finito** keeps its Home behaviour for new documents
+  only. **Add another page** reaches the camera immediately after
+  processing, without waiting for a confirmation snackbar.
 
 ### Document library (Home)
 
@@ -94,6 +112,9 @@ ZXing Core — no ML Kit, no Play Services, no Firebase, no analytics.
 - **Quick delete** from the card's ⋮ menu, always behind a confirmation
   dialog. Orphan documents with zero pages are cleaned up on start.
 - Bottom bar: **Gallery**, **Scan**, **ID documents**, **QR / barcode**.
+- Selecting a locked workspace re-gates it whenever the unlock has
+  expired (e.g. after leaving the app), falling back to **All** until
+  biometrics/PIN succeeds again.
 
 ### Viewer
 
@@ -112,6 +133,14 @@ ZXing Core — no ML Kit, no Play Services, no Firebase, no analytics.
   flattened page (`processedPath`, signatures/text already baked in),
   restoring its stored format, filter and adjustments. Save updates
   that page in place — no PDF dialog — and Back returns to the viewer.
+- **OCR quick fields**: a horizontal strip of field chips above the
+  action bar shows the structured data extracted from the page's OCR
+  text (amounts, IBAN, tax codes, dates, …; see *OCR data extraction*).
+  Tapping a chip copies its value; the sparkle / "view all" chip opens
+  the full grouped sheet with per-field copy buttons and the raw OCR
+  text with extracted values highlighted. The strip appears only when
+  fields are found. The OCR action copies the indexed text, or runs
+  OCR on-demand on the current page when it is not indexed yet.
 
 ### Editing a saved document
 
@@ -184,9 +213,49 @@ ZXing Core — no ML Kit, no Play Services, no Firebase, no analytics.
   extracted to `filesDir/tessdata/` on first use; a document is only
   marked as OCR-indexed once models are actually available, so a
   missing-model run never poisons later indexing.
-- **Automatic tags** from an IT/EN keyword table (pay slip, invoice,
-  contract, licence, passport, receipt, bill, warranty, travel, …),
-  applied only when the document has no user-chosen tags.
+- **Automatic tags** from a keyword table, localised in the six app
+  languages (pay slip, invoice, contract, licence, passport, receipt,
+  bill, warranty, travel, …), applied only when the document has no
+  user-chosen tags.
+
+### OCR data extraction
+
+Structured data is extracted from OCR text on-device by the pure,
+dependency-free `ocr/extractor` module (`OcrFieldExtractor`), and
+surfaced both in the **viewer** (quick-field strip + full sheet) and in
+the **crop editor** ("Extract OCR data", which runs OCR on the current
+page first). One shared component (`OcrExtractedFields`) renders the
+grouped, near-full-height sheet with per-field copy buttons and a raw
+OCR dialog that highlights extracted values in light yellow.
+
+- **27 field types**: universal (amount, date, IBAN, BIC, e-mail,
+  phone, invoice number) plus national identifiers for Italy
+  (fiscal code, VAT, health card), France (NIR, SIREN, SIRET, SPI),
+  Spain (DNI, NIE, NIF/CIF, NUSS), Portugal (NIF, NISS, citizen card),
+  the UK (NINO, UTR) and the US (SSN, EIN), and Germany (Steuer-ID,
+  RV number).
+- **Checksum validation** wherever a standard exists: IBAN MOD-97,
+  Luhn (SIREN/SIRET, credit cards), Italian VAT modified Luhn, French
+  NIR (`97 - n % 97`), Spanish DNI/NIE (mod 23) and CIF, Spanish NUSS
+  (mod 97), Portuguese NIF (mod 11) and NISS (fixed weights), German
+  Steuer-ID (ISO 7064 MOD 11,10), UK NINO and US SSN patterns.
+- **Italian fiscal code tolerance**: codes are found as Tesseract
+  actually reads them — spaced/hyphenated, lowercase, with omocodia
+  letter substitutions and common OCR confusions (O/0, I/1, S/5,
+  G/6) — and accepted on a two-tier rule: checksum-valid, or
+  structurally valid when the full *codice fiscale* label precedes it.
+  A bare `CF` abbreviation is not enough, so wrong-check-digit codes
+  are still rejected.
+- **Guardrails**: purely numeric types require a nearby keyword
+  (suppressing false positives), dates must be real calendar dates,
+  percentages are excluded from amounts, and results are
+  de-duplicated and ordered by priority (amount → IBAN → identifiers →
+  date → invoice → contacts). Amounts on a "total" line are flagged as
+  likely totals.
+- **Privacy-friendly display**: sensitive identifiers (SSN, NIR, …)
+  are masked in the UI (`•••` + last digits) while the copied value is
+  the full normalised one; each field carries a confidence score and
+  source offsets into the original OCR text, used for highlighting.
 
 ### QR and barcodes
 
@@ -194,6 +263,9 @@ ZXing Core — no ML Kit, no Play Services, no Firebase, no analytics.
   (QR, EAN, Code 128, Data Matrix, PDF417, Aztec, …), plus detection
   from a gallery image. URLs, `mailto:` and `tel:` values open the
   appropriate app; everything else is copied to the clipboard.
+- **Flashlight (torch)** toggle in the live scanner, shown only when
+  the camera has a flash unit and highlighted while on; it is switched
+  off automatically when leaving the screen.
 
 ### Folder import
 
@@ -206,7 +278,7 @@ ZXing Core — no ML Kit, no Play Services, no Firebase, no analytics.
 
 ### Workspaces
 
-- A dedicated Room table (`WorkspaceEntity`, Room v5, non-destructive
+- A dedicated Room table (`WorkspaceEntity`, Room v6, non-destructive
   migrations only). Create from Home or Settings, rename from a chip's
   long-press or Settings, and delete from Settings — the **General**
   workspace cannot be deleted; non-empty areas ask whether to move
@@ -223,8 +295,10 @@ ZXing Core — no ML Kit, no Play Services, no Firebase, no analytics.
   document count, total size, and a **Copy path** action.
 - **Per-workspace lock**: a workspace can require fingerprint or
   device PIN (BiometricPrompt) before its documents are listed or
-  opened. The whole app can also be locked on start and after
-  30 s in background.
+  opened. Unlocks last only while the app is in the foreground — going
+  to background re-locks every locked workspace, and the Home
+  selection re-gates itself on return. The whole app can also be
+  locked on start and after 30 s in background.
 
 ### Settings
 
@@ -234,12 +308,49 @@ ZXing Core — no ML Kit, no Play Services, no Firebase, no analytics.
 - Storage overview: base path (`filesDir/workspaces/`), per-workspace
   paths, counts and sizes.
 - Signature management and folder import.
+- **Lock management**: app lock and per-workspace lock toggles with
+  high-contrast, bordered rows (lock / lock-open icon). Enabling a
+  lock takes effect immediately; **disabling** one first requires
+  biometric/PIN authentication — cancelling the prompt keeps the
+  lock on. Refreshing Settings preserves the scroll position.
 
-### Localization
+## Workflows
 
-- Fully localized in **six languages**: English (fallback), Italian,
-  French, Spanish, Portuguese and German — 311 string keys, identical
-  across all locales, with proper plurals.
+- **Scan a new document**: Scan → take pages with the camera (manual
+  shutter or auto-capture when enabled) → crop / perspective-correct
+  and enhance each page in the editor → **Add another page** to keep
+  scanning (camera reopens immediately, guide and toggles preserved)
+  → **Finito** / Save → save dialog (smart OCR file name, quality,
+  workspace, tags, optional password) → document appears in Home and
+  is indexed by OCR in the background.
+- **Fix a page before saving**: in the editor, use Ritaglio /
+  Prospettiva, sheet detection, filters, watermark, OCR copy /
+  extraction, or **Retake capture** to re-shoot the page; pending
+  pages already captured are kept.
+- **Add a page to a saved document**: long-press / ⋮ on the card →
+  Add page → camera → editor → Save appends the page in place, with
+  no save dialog.
+- **Re-edit a saved page**: Viewer → Edit page → crop / filters /
+  adjustments on the flattened page → Save updates the page in place;
+  Back returns to the viewer.
+- **Sign and annotate**: Viewer → Add signature / Add text → drag,
+  pinch-resize and rotate → Confirm → **Finish** flattens the overlays
+  into the page images (re-signing later sessions keeps earlier ones).
+- **Multi-page document surgery**: Detail grid → drag pages to
+  reorder, rotate a single page, rotate all, or aggregate 2/4 pages
+  per sheet; use Undo to roll back, Finish to commit.
+- **Identity documents**: ID documents → choose type → Front, then
+  Back → Generate sheet composes both sides onto one A4 sheet at
+  1:1 scale.
+- **Import existing material**: Gallery (single photos into the
+  editor) or Settings → Import from folder (PDFs and image groups,
+  deduplicated) — both end up as searchable, PDF-backed documents.
+- **Move the whole archive**: Settings → encrypted `.folio` backup
+  (export / restore with a user password, never stored). See
+  *Privacy and storage*.
+- **Lock down sensitive workspaces**: Settings → lock a workspace
+  (or the whole app); it requires fingerprint/PIN on every
+  foreground return, and turning a lock off requires authentication.
 
 ## Privacy and storage
 
@@ -251,8 +362,8 @@ ZXing Core — no ML Kit, no Play Services, no Firebase, no analytics.
   session temporary files. Paths are stored relative to `filesDir`.
 - Room database `docuflow.db` (version 6) with explicit,
   non-destructive migrations only — no `fallbackToDestructiveMigration`.
-  `android:allowBackup="false"` (le scansioni, anche documenti
-  d'identità, non devono finire nel backup cloud del telefono).
+  `android:allowBackup="false"`, so scans — including identity
+  documents — never end up in the phone's cloud backup.
 - **Encrypted local backup** (`.folio`): workspaces, documents,
   pages and files are exported as JSON + files in a ZIP, then
   encrypted with AES-256-GCM (PBKDF2-HMAC-SHA256, 310 000
@@ -267,6 +378,7 @@ ZXing Core — no ML Kit, no Play Services, no Firebase, no analytics.
 | --- | --- |
 | Language / UI | Kotlin 2.2.10, Jetpack Compose (Material 3), Compose BOM 2026.02.01 |
 | Camera | CameraX 1.4.1 (core, Camera2, lifecycle, View), ExifInterface 1.3.2 |
+| Biometrics | AndroidX Biometric 1.4.0 (BiometricPrompt, fingerprint / device PIN) |
 | On-device OCR | Tesseract via tesseract4android 4.8.0 (Apache-2.0, JitPack) |
 | Barcode scanning | ZXing Core 3.5.3 (pure Java, no ML Kit) |
 | Persistence | Room 2.7.0 (KSP 2.2.10-2.0.2), Navigation Compose 2.8.5 |
@@ -288,6 +400,7 @@ ZXing Core — no ML Kit, no Play Services, no Firebase, no analytics.
 | Core KTX | `androidx.core:core-ktx:1.20.0` | Kotlin extensions for core Android |
 | Lifecycle Runtime KTX / Compose / ViewModel Compose | `androidx.lifecycle:*:2.11.1` | Lifecycle, `collectAsState`, ViewModels |
 | CameraX Core / Camera2 / Lifecycle / View | `androidx.camera:*:1.4.1` | Camera capture, analysis, PreviewView |
+| Biometric | `androidx.biometric:biometric:1.4.0` | App / workspace lock (fingerprint or device PIN) |
 | ExifInterface | `androidx.exifinterface:exifinterface:1.3.2` | EXIF orientation handling |
 | DocumentFile | `androidx.documentfile:documentfile:1.0.0` | SAF folder/file access |
 | Tesseract4Android | `com.github.adaptech-cz.Tesseract4Android:tesseract4android:4.8.0` | On-device OCR (JitPack only) |
@@ -304,9 +417,9 @@ Google Play Services, ML Kit, or Firebase dependencies anywhere.
 
 | Library | Coordinate | Scope |
 | --- | --- | --- |
-| JUnit 4 | `junit:junit:4.13.2` | Unit tests (197 tests) |
+| JUnit 4 | `junit:junit:4.13.2` | Unit tests (226 tests) |
 | Kotlinx Coroutines Test | `org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0` | Unit tests |
-| AndroidX Test JUnit / Espresso | `androidx.test.ext:junit:1.3.0`, `androidx.test.espresso:espresso-core:3.7.0` | Instrumented tests |
+| AndroidX Test JUnit / Espresso | `androidx.test.ext:junit:1.3.0`, `androidx.test.espresso:espresso-core:3.7.0` | Instrumented tests (16 tests) |
 | Compose UI Test JUnit4 | `androidx.compose.ui:ui-test-junit4` | Instrumented UI tests |
 | Compose UI Test Manifest / Tooling | `androidx.compose.ui:ui-test-manifest`, `ui-tooling` | Debug builds |
 
@@ -331,8 +444,33 @@ Google Play Services, ML Kit, or Firebase dependencies anywhere.
 ```bash
 ./gradlew assembleDebug          # debug APK
 ./gradlew installDebug           # build and install on a connected device
-./gradlew testDebugUnitTest      # JVM unit tests (197 tests)
+./gradlew testDebugUnitTest      # JVM unit tests (226 tests)
 ./gradlew connectedDebugAndroidTest   # on-device tests (OCR / barcode)
+```
+
+## Release
+
+The release build is unsigned by Gradle; sign a copy externally with
+`apksigner` (Android SDK build-tools), e.g. with the dedicated release
+keystore:
+
+```bash
+./gradlew assembleRelease
+APKSIGNER=$(find ~/Android/Sdk/build-tools -name apksigner | sort -V | tail -n 1)
+"$APKSIGNER" sign --ks ~/.android-keystores/folio-release.jks \
+  --ks-pass pass:<store-password> --key-pass pass:<key-password> \
+  --out Folio-v1.1.1-release-signed.apk \
+  app/build/outputs/apk/release/app-release-unsigned.apk
+"$APKSIGNER" verify --print-certs Folio-v1.1.1-release-signed.apk
+```
+
+Then tag the release commit and publish it on GitHub with the signed
+APK attached:
+
+```bash
+git tag -a v1.1.1 -m "Folio v1.1.1 — OCR data extraction, hardened locks, scan→editor workflow"
+git push origin main --follow-tags
+gh release create v1.1.1 Folio-v1.1.1-release-signed.apk --title "v1.1.1" --notes-file RELEASE_NOTES_v1.1.1.md
 ```
 
 ## Project structure
@@ -342,7 +480,7 @@ app/src/main/java/io/github/gentuser/folio/
 ├── FolioApplication.kt     App entry point (OCR init, workspaces)
 ├── MainActivity.kt         Single-activity Compose host
 ├── data/
-│   ├── local/        Room entities, DAOs, AppDatabase (migrations v1–v5)
+│   ├── local/        Room entities, DAOs, AppDatabase (migrations v1–v6)
 │   ├── model/        PageFilter, PageFormat, PdfQuality, IdDocumentType,
 │   │                 ScanGeometry, Overlays, WorkspaceNameValidator
 │   └── repository/   DocumentRepository (storage, stats, workspace/document operations)
@@ -353,24 +491,43 @@ app/src/main/java/io/github/gentuser/folio/
 │   ├── PdfEncryption       RC4-128 / R=3 Standard Security Handler
 │   ├── PdfTextLayer        invisible OCR text layer (WinAnsi)
 │   ├── OcrManager          Tesseract OCR (Mutex-guarded) + OcrIndexer, OcrModels
-│   ├── AutoTags            automatic tags from OCR text
+│   ├── SmartFileName       OCR-suggested PDF file names
+│   ├── AutoTags            automatic (localised) tags from OCR text
+│   ├── AutoCaptureDetector sheet stability detection for auto-capture
+│   ├── AppLock             app / workspace lock preferences and session state
 │   ├── BarcodeManager      ZXing barcode detection (live frames + gallery images)
 │   ├── SignatureProcessor  transparent signature PNG
 │   ├── OverlayRenderer     flattening signature/text into pages
 │   ├── WatermarkRenderer   diagonal watermark
+│   ├── BackupManager       encrypted .folio export / restore + BackupCrypto, Json
 │   └── ImportManager       Folder import (PDFs and images)
+├── ocr/extractor/      OcrFieldExtractor (27 field types), FieldValidators
+│                       (IBAN MOD-97, Luhn, national checksums),
+│                       ExtractedField / ExtractedFieldType
 └── ui/
     ├── navigation/   FolioNavHost (routes)
     ├── screens/      Home, Camera, CropAndEnhance, DocumentDetail,
-    │                 DocumentViewer, Settings, BarcodeScan (+ ViewModels)
+    │                 DocumentViewer, Settings, BarcodeScan (+ ViewModels,
+    │                 ScanSessionViewModel for pending pages)
     ├── components/   DocumentThumbnail, PdfQualitySlider, WorkspaceDialogs,
-    │                 UnsavedChangesDialog, LocalizedLabels
+    │                 UnsavedChangesDialog, LocalizedLabels,
+    │                 OcrExtractedFields (shared viewer/editor sheet),
+    │                 BiometricUnlock
     └── theme/        Material 3 theme (Color, Theme, Type)
 ```
 
 The launcher icon is Folio-branded (anthracite background, white sheet
 with indigo folded corner), with adaptive, monochrome and legacy
 `mipmap` variants.
+
+## Localization
+
+- Fully localized in **six languages**: English (fallback), Italian,
+  French, Spanish, Portuguese and German — **398 string keys and 8
+  plurals, identical across all locales**. All user-visible text goes
+  through string resources (including automatic tags, the default
+  watermark text and share chooser titles); no hardcoded user-visible
+  strings remain.
 
 ## License
 
